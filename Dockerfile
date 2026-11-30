@@ -21,9 +21,9 @@ COPY requirements.txt .
 # pip بعد از نصب حذف می‌شود: در اجرا لازم نیست و کتابخانه‌های قدیمیِ داخلش (msgpack، urllib3، setuptools) در اسکن امنیتی image آسیب‌پذیر شناخته می‌شوند
 RUN pip install -r requirements.txt && pip uninstall -y pip
 
-# نسخه پایه ممکن است اصلاحات جدید zlib و apt را نداشته باشد؛ بسته‌های رسمی Debian را به‌روز کن.
+# اصلاحات امنیتی تازهٔ بسته‌های پایه از مخازن رسمی Debian دریافت می‌شوند.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade zlib1g apt \
+    && apt-get install -y --no-install-recommends --only-upgrade zlib1g apt libzstd1 \
     && rm -rf /var/lib/apt/lists/*
 
 # اجرای برنامه با کاربر غیر root
