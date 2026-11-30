@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import os
 import re
+import time
 from functools import lru_cache
 
 from fastapi import HTTPException, Request
@@ -20,11 +21,12 @@ from sqlalchemy import create_engine
 from app.database import connect_args
 from sqlalchemy.orm import sessionmaker
 
-from app.core.security import ALGORITHM, SECRET_KEY
+from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, SECRET_KEY
 
 DEMO_USERNAME = "arya_admin"
 RESET_MINUTES = 30
 SESSION_HOURS = 6
+COOKIE_PREFIX = "demo."
 RESTRICTED = "این بخش در نسخه نمایشی غیرفعال است."
 
 # نوشتن‌های مجاز: چرخه اصلی سفارش، انبار، رانندگان و پشتیبانی
@@ -64,6 +66,50 @@ def database_url() -> str:
 
 def token_matches(candidate: str) -> bool:
     return enabled() and hmac.compare_digest(candidate.encode(), access_token().encode())
+
+
+def _link_fingerprint() -> str:
+    return hmac.digest(SECRET_KEY.encode(), b"demo-session:" + access_token().encode(), "sha256").hex()
+
+
+def new_browser_session() -> tuple[str, int]:
+    deadline = int(time.time()) + SESSION_HOURS * 3600
+    token = jwt.encode({"demo_session": _link_fingerprint(), "exp": deadline}, SECRET_KEY, algorithm=ALGORITHM)
+    return COOKIE_PREFIX + token, deadline
+
+
+def is_demo_cookie(token: str | None) -> bool:
+    return bool(token and token.startswith(COOKIE_PREFIX))
+
+
+def browser_session_deadline(cookie: str) -> int | None:
+    if not enabled() or not is_demo_cookie(cookie):
+        return None
+    try:
+        claims = jwt.decode(cookie.removeprefix(COOKIE_PREFIX), SECRET_KEY, algorithms=[ALGORITHM])
+    except JWTError:
+        return None
+    fingerprint, deadline = claims.get("demo_session"), claims.get("exp")
+    if (isinstance(fingerprint, str) and hmac.compare_digest(fingerprint.encode(), _link_fingerprint().encode())
+            and isinstance(deadline, int) and deadline > time.time()):
+        return deadline
+    return None
+
+
+def access_payload(deadline: int) -> dict:
+    from app.core.tenancy import lookup_scope
+    from app.models import User
+
+    with session_factory()() as db:
+        with lookup_scope(db, "username", DEMO_USERNAME):
+            user = db.query(User).filter(User.username == DEMO_USERNAME).first()
+        if user is None:
+            raise HTTPException(status_code=503, detail="نسخه نمایشی در حال آماده‌سازی است. چند دقیقه دیگر دوباره امتحان کنید.")
+        now = int(time.time())
+        expiry = min(deadline, now + ACCESS_TOKEN_EXPIRE_MINUTES * 60)
+        token = jwt.encode({"sub": user.username, "id": user.id, "tv": user.token_version or 0, "demo": True,
+                            "exp": expiry}, SECRET_KEY, algorithm=ALGORITHM)
+    return {"access_token": token, "token_type": "bearer", "expires_in": max(0, expiry - now)}
 
 
 @lru_cache(maxsize=1)

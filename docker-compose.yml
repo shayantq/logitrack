@@ -69,7 +69,7 @@ services:
   # اپلیکیشن FastAPI — قبل از اجرا، مایگریشن‌های Alembic را خودکار اعمال می‌کند
   web:
     build: .
-    image: pasineh-app:local
+    image: ${PASINEH_IMAGE:-pasineh-app:local}
     restart: unless-stopped
     logging: *logging
     command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
@@ -83,9 +83,13 @@ services:
       PUBLIC_ORGANIZATION_REQUESTS_ENABLED: ${PUBLIC_ORGANIZATION_REQUESTS_ENABLED:-false}
       # فقط اگر کلاینتی روی دامنه جدا دارید (با کاما جدا کنید)
       CORS_ORIGINS: ${CORS_ORIGINS:-}
+      TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:-}
+      WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-}
+      BACKUP_STATUS_FILE: /var/lib/pasineh-backup-status/status
     volumes:
       # فایل‌های آپلودی (لوگو سازمان‌ها و ...) — با rebuild و حذف کانتینر از بین نمی‌روند
       - media_data:/code/media
+      - ${BACKUP_MONITOR_DIR:-./backup-status}:/var/lib/pasineh-backup-status:ro
     depends_on: *app-depends
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
@@ -97,7 +101,7 @@ services:
   # Celery Worker — پردازش ناهمگام گزارش‌های سنگین، جدا از پردازش وب
   celery_worker:
     build: .
-    image: pasineh-app:local
+    image: ${PASINEH_IMAGE:-pasineh-app:local}
     restart: unless-stopped
     logging: *logging
     # concurrency=2: پیش‌فرض Celery به تعداد هسته‌های CPU پروسس می‌سازد و هرکدام pandas را جدا لود می‌کنند (رم زیاد)
@@ -115,7 +119,7 @@ services:
   # Celery Beat — زمان‌بند تسک‌های دوره‌ای (بررسی خودکار موجودی رو‌به‌اتمام هر ساعت)
   celery_beat:
     build: .
-    image: pasineh-app:local
+    image: ${PASINEH_IMAGE:-pasineh-app:local}
     restart: unless-stopped
     logging: *logging
     command: celery -A app.celery_app.celery_app beat --loglevel=info --schedule /tmp/celerybeat-schedule

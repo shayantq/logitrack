@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.core.rate_limit import login_failure_limiter
 from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES, bcrypt_context
@@ -64,6 +65,20 @@ def test_platform_staff_are_never_remembered(env):
     assert "Max-Age" not in _login(client, platform.username, remember=True).headers["set-cookie"]
 
 
+def test_https_refresh_cookie_and_origin(env):
+    client, _, admin, _ = env
+    with TestClient(client.app, base_url="https://testserver") as secure:
+        res = _login(secure, admin.username, remember=True)
+        assert all(flag in res.headers["set-cookie"] for flag in ("Secure", "HttpOnly", "SameSite=strict", "Path=/auth"))
+        assert secure.post("/auth/refresh", headers={**SAME_SITE, "Origin": "http://testserver"}).status_code == 403
+        same_origin = {**SAME_SITE, "Origin": "https://testserver"}
+        refreshed = secure.post("/auth/refresh", headers=same_origin)
+        assert refreshed.status_code == 200 and "Secure" in refreshed.headers["set-cookie"]
+        logout = secure.post("/auth/logout", headers=same_origin)
+        assert logout.status_code == 204 and "Max-Age=0" in logout.headers["set-cookie"]
+        assert COOKIE not in secure.cookies
+
+
 def test_refresh_rotates_and_requires_same_site_header(env):
     client, _, admin, _ = env
     _login(client, admin.username)
@@ -95,9 +110,12 @@ def test_reuse_of_rotated_token_revokes_the_whole_family(env, monkeypatch):
 
 def test_logout_revokes_the_session(env):
     client, _, admin, _ = env
-    _login(client, admin.username)
+    other_device = _login(client, admin.username).json()["access_token"]
+    access = _login(client, admin.username).json()["access_token"]
     token = client.cookies.get(COOKIE)
     assert client.post("/auth/logout", headers=SAME_SITE).status_code == 204
+    assert client.get("/users/me", headers={"Authorization": f"Bearer {access}"}).status_code == 401
+    assert client.get("/users/me", headers={"Authorization": f"Bearer {other_device}"}).status_code == 200
     _use(client, token)
     assert client.post("/auth/refresh", headers=SAME_SITE).status_code == 401
 
@@ -106,10 +124,11 @@ def test_password_change_ends_other_sessions_but_keeps_this_one(env):
     client, _, admin, _ = env
     _login(client, admin.username)
     other_device = client.cookies.get(COOKIE)
-    access = _login(client, admin.username).json()["access_token"]
+    access = _login(client, admin.username, remember=True).json()["access_token"]
     res = client.put("/users/me/password", json={"old_password": PASSWORD, "new_password": "brand-new-pass-1"},
                      headers={"Authorization": f"Bearer {access}"})
     assert res.status_code == 200, res.text
+    assert "Max-Age=" in res.headers["set-cookie"]
     this_device = client.cookies.get(COOKIE)
     assert client.post("/auth/refresh", headers=SAME_SITE).status_code == 200
     _use(client, other_device)

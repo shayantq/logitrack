@@ -21,6 +21,7 @@ export default function DriverOverviewPage() {
     queryFn: () => unwrap(api.GET("/drivers/{driver_id}/overview", { params: { path: { driver_id: Number(id) } } })),
   });
   const p = d?.profile as Record<string, unknown> | undefined;
+  const canViewDocuments = Array.isArray(p?.documents);
   const docs = (p?.documents ?? []) as Schemas["DriverDocumentInfo"][];
   const avatar = useDocumentUrl(`/drivers/${id}/documents/selfie`, docs.find(x => x.kind === "selfie"));
 
@@ -141,17 +142,19 @@ export default function DriverOverviewPage() {
             )}
           </Card>
 
-          <Card>
-            <CardHeader title={<span className="flex items-center gap-2"><FileText className="size-4 text-brand" />مدارک</span>} />
-            <div className="grid gap-3 p-5 sm:grid-cols-2">
-              {docs.length === 0 && <p className="text-sm text-muted">مدرکی ثبت نشده (راننده توسط ادمین ساخته شده است).</p>}
-              {docs.map(doc => <DocumentSlot key={doc.kind} kind={doc.kind as DocumentKind} doc={doc} required={false} disabled
-                fileUrl={`/drivers/${id}/documents/${doc.kind}`} uploadUrl="" onUploaded={() => {}} onError={() => {}} />)}
-            </div>
-            <div className="border-t border-border px-5 py-3">
-              <DataList columns={3} items={[["کد ملی", p.national_code as string], ["تاریخ تولد", p.birth_date ? faDate(p.birth_date as string) : null], ["بین‌شهری", p.intercity ? "بله" : "خیر"]]} />
-            </div>
-          </Card>
+          {canViewDocuments && (
+            <Card>
+              <CardHeader title={<span className="flex items-center gap-2"><FileText className="size-4 text-brand" />مدارک</span>} />
+              <div className="grid gap-3 p-5 sm:grid-cols-2" data-testid="overview-documents">
+                {docs.length === 0 && <p className="text-sm text-muted">مدرکی برای نمایش وجود ندارد.</p>}
+                {docs.map(doc => <DocumentSlot key={doc.kind} kind={doc.kind as DocumentKind} doc={doc} required={false} disabled
+                  fileUrl={`/drivers/${id}/documents/${doc.kind}`} uploadUrl="" onUploaded={() => {}} onError={() => {}} />)}
+              </div>
+              <div className="border-t border-border px-5 py-3">
+                <DataList columns={3} items={[["کد ملی", p.national_code as string], ["تاریخ تولد", p.birth_date ? faDate(p.birth_date as string) : null], ["بین‌شهری", p.intercity ? "بله" : "خیر"]]} />
+              </div>
+            </Card>
+          )}
         </div>
       </div>
     </div>

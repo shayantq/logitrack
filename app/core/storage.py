@@ -154,9 +154,13 @@ def path_of(relative_path: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def delete(relative_path: str | None) -> None:
+def delete(relative_path: str | None, *, directory: str | None = None) -> None:
     if not relative_path:
         return
     path = _resolve(relative_path)
-    if path.is_file():
+    if directory is not None:
+        if path.parent != MEDIA_ROOT.resolve() / directory or relative_path != f"{directory}/{path.name}":
+            raise InvalidFileError("مسیر فایل با پوشهٔ مدرک مطابقت ندارد.")
+        path.unlink(missing_ok=True)
+    elif path.is_file():
         path.unlink()

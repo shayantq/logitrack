@@ -25,6 +25,7 @@ from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.tenancy import lookup_scope
 from app.models_productivity import MESSAGE_ACTIVE_STATUSES, MESSAGE_UNCONFIRMED, OutboundMessage, TaskFailure
 from app.services import audit_service
 from app.services.exceptions import ConflictError, NotFoundError
@@ -309,25 +310,23 @@ def _task_out(t: TaskFailure) -> dict:
             "status": t.status, "replayable": t.status == "failed" and t.task_name in REPLAYABLE_TASKS}
 
 
-def _queue_depth() -> int | None:
-    """طول صف پیش‌فرض Celery در Redis؛ None اگر Redis در دسترس نباشد."""
-    from app.core.rate_limit import _redis
-    client = _redis()
-    if client is None:
-        return None
-    try:
-        return int(client.llen("celery"))
-    except Exception:
-        return None
+def queue_summary(db: Session) -> dict[str, int]:
+    pending, oldest = db.query(func.count(OutboundMessage.id), func.min(OutboundMessage.created_at)).filter(
+        OutboundMessage.status.in_(MESSAGE_ACTIVE_STATUSES),
+    ).one()
+    return {"pending": pending, "oldest_pending_seconds": max(0, int((_now() - oldest).total_seconds())) if oldest else 0}
 
 
 def overview(db: Session) -> dict:
     """متن پیام هرگز برنمی‌گردد و گیرنده نیمه‌پنهان است."""
-    oldest = db.query(func.min(OutboundMessage.created_at)).filter(OutboundMessage.status.in_(MESSAGE_ACTIVE_STATUSES)).scalar()
+    from app.core import operations_monitor
+
+    queue = queue_summary(db)
+    monitor = operations_monitor.snapshot(queue["oldest_pending_seconds"])
     return {
-        "pending": db.query(OutboundMessage).filter(OutboundMessage.status.in_(MESSAGE_ACTIVE_STATUSES)).count(),
-        "oldest_pending_seconds": int((_now() - oldest).total_seconds()) if oldest else 0,
-        "queue_depth": _queue_depth(),
+        **queue,
+        "queue_depth": monitor.queue_depth,
+        "monitoring": monitor,
         "messages": [_message_out(m) for m in db.query(OutboundMessage).filter(OutboundMessage.status == "failed")
                      .order_by(OutboundMessage.id.desc()).limit(LIST_LIMIT).all()],
         "unconfirmed": [_message_out(m) for m in db.query(OutboundMessage).filter(OutboundMessage.status == MESSAGE_UNCONFIRMED)
@@ -359,8 +358,9 @@ def retry_message(db: Session, user, message_id: int, reason: str, conflict_revi
 def _fresh_ref(db: Session) -> int:
     for _ in range(REF_RETRIES):
         ref = new_provider_ref()
-        if not db.query(OutboundMessage.id).filter(OutboundMessage.provider_ref == ref).first():
-            return ref
+        with lookup_scope(db, "outbound_ref", ref):
+            if not db.query(OutboundMessage.id).filter(OutboundMessage.provider_ref == ref).first():
+                return ref
     raise RuntimeError("provider_ref یکتا پس از چند تلاش ساخته نشد")
 
 

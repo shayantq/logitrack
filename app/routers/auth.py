@@ -1,4 +1,3 @@
-from app.core.security import create_access_token, ACCESS_TOKEN_EXPIRE_MINUTES
 from app.schemas.user import CreateUserRequest, MessageResponse, PasswordResetChannels, PasswordResetConfirmIn, PasswordResetRequestIn, UserResponse
 from app.models import User
 from app.database import db_dependency
@@ -7,11 +6,11 @@ from fastapi import APIRouter, Cookie, Depends, Form, HTTPException, Path, Reque
 from typing import Annotated
 
 from pydantic import BaseModel, Field
-from datetime import timedelta
 from starlette import status
 from app.dependencies import current_user_dependency, user_dependency
-from app.services import session_service, user_service
+from app.services import passkey_service, session_service, user_service
 from app.services.exceptions import DomainError
+from app.core import demo
 from app.core.rate_limit import login_failure_limiter, password_reset_confirm_limiter, password_reset_request_limiter
 
 router = APIRouter(
@@ -42,33 +41,35 @@ def login_for_access_token(request: Request, response: Response, form_data: Anno
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                             detail="تلاش ناموفق ورود از این شبکه زیاد بوده است؛ چند دقیقه دیگر دوباره امتحان کنید.")
     try:
-        user = user_service.authenticate(db, form_data.username, form_data.password, otp)
+        user, token_version = user_service.authenticate(db, form_data.username, form_data.password, otp)
     except user_service.MfaRequired as e:
         # رمز درست بوده؛ فرم ورود با این هدر فیلد کد دومرحله‌ای را نشان می‌دهد (کد اشتباه هم تلاش ناموفق است)
         if e.message != user_service.MFA_REQUIRED:
             login_failure_limiter.allow(ip)
-        raise HTTPException(status_code=e.status_code, detail=e.message, headers={"X-MFA-Required": "1"})
+        headers = {"X-MFA-Required": "1"}
+        rp = passkey_service.relying_party()
+        if (e.user_id is not None and rp and request.headers.get("origin") == rp.origin
+                and passkey_service.has_credentials(db, e.user_id)):
+            headers["X-Passkey-Available"] = "1"
+        raise HTTPException(status_code=e.status_code, detail=e.message, headers=headers)
     except DomainError as e:
         if e.status_code == 401:
             login_failure_limiter.allow(ip)
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
-    session_service.set_cookie(request, response, session_service.start(db, user, remember))
-    return _access(user)
+    issued = session_service.start(db, user, remember, token_version)
+    session_service.set_cookie(request, response, issued)
+    return session_service.access_payload(issued)
 
 
 # ---------------------------------------------------------------------------
 # نشست ماندگار: تمدید توکن کوتاه با کوکی HttpOnly، خروج، فهرست و بستن نشست‌ها (app/services/session_service.py)
 # ---------------------------------------------------------------------------
-def _access(user: User) -> dict:
-    token = create_access_token(user.username, user.id, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES), user.token_version or 0)
-    return {"access_token": token, "token_type": "bearer", "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60}
-
-
 def _same_site_request(request: Request) -> None:
     """کوکی SameSite=Strict است؛ این هدر سفارشی هم فقط از خود سایت فرستاده می‌شود (سد دوم CSRF)."""
     origin = request.headers.get("origin")
-    if request.headers.get("x-requested-with") != "pasineh" or (origin and origin.split("://", 1)[-1] != request.headers.get("host")):
+    expected_origin = f"{request.url.scheme}://{request.url.netloc}"
+    if request.headers.get("x-requested-with") != "pasineh" or (origin and origin != expected_origin):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="درخواست از مبدأ نامعتبر است.")
 
 
@@ -77,20 +78,26 @@ def refresh_access_token(request: Request, response: Response, db: db_dependency
                          refresh_token: Annotated[str | None, Cookie(alias=session_service.COOKIE_NAME)] = None):
     _same_site_request(request)
     try:
+        if refresh_token and demo.is_demo_cookie(refresh_token):
+            deadline = demo.browser_session_deadline(refresh_token)
+            if deadline is None:
+                raise session_service.SessionInvalid()
+            return demo.access_payload(deadline)
         issued = session_service.refresh(db, refresh_token)
     except session_service.SessionInvalid:
         session_service.clear_cookie(request, response)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="نشست شما به پایان رسیده است؛ دوباره وارد شوید.",
                             headers={"set-cookie": response.headers.get("set-cookie", "")})
     session_service.set_cookie(request, response, issued)
-    return _access(issued.user)
+    return session_service.access_payload(issued)
 
 
 @router.post('/logout', status_code=status.HTTP_204_NO_CONTENT, summary="🚪 خروج و بستن نشست ماندگار این مرورگر")
 def logout(request: Request, response: Response, db: db_dependency,
            refresh_token: Annotated[str | None, Cookie(alias=session_service.COOKIE_NAME)] = None):
     _same_site_request(request)
-    session_service.end(db, refresh_token)
+    if not demo.is_demo_cookie(refresh_token):
+        session_service.end(db, refresh_token)
     session_service.clear_cookie(request, response)
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
@@ -122,9 +129,10 @@ def mfa_setup(user: current_user_dependency, db: db_dependency, response: Respon
 
 
 @router.post('/mfa/enable', status_code=status.HTTP_204_NO_CONTENT, summary="🛡️ فعال‌سازی ورود دومرحله‌ای با اولین کد")
-def mfa_enable(data: MfaCodeIn, user: current_user_dependency, db: db_dependency):
+def mfa_enable(data: MfaCodeIn, user: current_user_dependency, db: db_dependency, request: Request, response: Response):
     try:
-        user_service.mfa_enable(db, user, data.code)
+        if user_service.mfa_enable(db, user, data.code):
+            session_service.clear_cookie(request, response)
     except DomainError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
 

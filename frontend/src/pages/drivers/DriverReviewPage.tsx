@@ -115,7 +115,7 @@ function ReviewModal({ driverId, onClose }: { driverId: number; onClose: () => v
       </> : <>
         <Button variant="outline-danger" icon={<XCircle className="size-4" />} className="me-auto" onClick={() => setRejecting(true)} data-testid="reject-driver">رد پرونده</Button>
         <Button variant="secondary" onClick={onClose}>بستن</Button>
-        <Button icon={<CheckCircle2 className="size-4" />} loading={approve.isPending} onClick={() => approve.mutate()} data-testid="approve-driver">تأیید راننده</Button>
+        <Button icon={<CheckCircle2 className="size-4" />} disabled={Boolean(a?.missing.length)} loading={approve.isPending} onClick={() => approve.mutate()} data-testid="approve-driver">تأیید راننده</Button>
       </>) : <Button variant="secondary" onClick={onClose}>بستن</Button>}>
       {!a ? <TableSkeleton rows={4} /> : (
         <div className="space-y-6">
@@ -169,7 +169,7 @@ function DocumentPreview({ driverId, kind, doc }: { driverId: number; kind: Docu
   return (
     <figure className={cn("overflow-hidden rounded-2xl border", doc ? "border-border" : "border-dashed border-danger/40", isVideo && "col-span-2")}>
       <div className={cn("grid place-items-center bg-surface-2", isVideo ? "aspect-video" : "aspect-[4/3]")}>
-        {!doc ? <span className="text-xs text-danger">بارگذاری نشده</span> : !url ? <span className="text-xs text-muted">…</span>
+        {!doc ? <span className="text-xs text-danger">مدرک در دسترس نیست</span> : !url ? <span className="text-xs text-muted">…</span>
           : isVideo ? <video src={url} controls playsInline className="size-full bg-black object-contain" data-testid="review-video" />
           : <a href={url} target="_blank" rel="noreferrer" className="size-full"><img src={url} alt={DOCUMENTS[kind].label} className="size-full object-cover transition hover:scale-105" /></a>}
       </div>

@@ -174,6 +174,7 @@ function Wizard({ app }: { app: Application }) {
                 </Field>
               </div>
               <h3 className="mb-3 mt-8 font-bold">مدارک هویتی</h3>
+              <p className="mb-4 text-sm text-text-2">مدارک را فقط شما و ادمین سازمانتان می‌بینید. مدارک پروندهٔ ردشده یا حساب غیرفعال پس از ۹۰ روز حذف می‌شوند.</p>
               <div className="grid gap-3">{(["national_card", "selfie", "video", "driving_license"] as DocumentKind[]).map(slot)}</div>
               <Nav onBack={() => setStep(0)} onNext={() => saveStep(["first_name", "last_name", "national_code", "mobile", "birth_date"])} loading={save.isPending} />
             </Section>

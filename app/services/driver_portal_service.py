@@ -13,14 +13,13 @@ from sqlalchemy.orm import Session
 
 from app.core import storage
 from app.core.iran import fa_digits
-from app.core.tenancy import SKIP_TENANT_FILTER
 from app.models import (
     ACTIVE_ORDER_STATUSES, DriverDocument, DriverProfile, DriverRequest, DriverRequestDocument, DriverShift, DriverTimeOff,
     Order, OrderStatusHistory, User, Vehicle,
 )
 from app.schemas.driver import CAR_PLATE
 from app.schemas.driver_portal import DriverProfileUpdate, LeaveRequestCreate, VehicleChangeCreate
-from app.services import driver_service, notification_service
+from app.services import driver_service, notification_service, user_service
 from app.services.dispatch_service import local_to_utc, to_local, to_utc_naive
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
@@ -130,9 +129,7 @@ def update_my_profile(db: Session, user: User, data: DriverProfileUpdate) -> dic
     _require_driver(user)
     values = data.model_dump(exclude_unset=True)
     if "email" in values and values["email"] and values["email"] != user.email:
-        taken = db.query(User).filter(User.email == values["email"], User.id != user.id) \
-            .execution_options(**SKIP_TENANT_FILTER).first()
-        if taken:
+        if user_service.identity_exists(db, None, values["email"], exclude_user_id=user.id):
             raise ConflictError("این ایمیل برای کاربر دیگری ثبت شده است.")
     if "email" in values:
         user.email = values.pop("email")

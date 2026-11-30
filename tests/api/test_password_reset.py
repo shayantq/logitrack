@@ -13,7 +13,7 @@ import pytest
 from app.core.rate_limit import password_reset_confirm_limiter, password_reset_request_limiter
 from app.core.security import bcrypt_context
 from app.core.tenancy import set_tenant
-from app.models import Organization, PasswordReset, RoleEnum, User
+from app.models import AuditLog, Organization, PasswordReset, RoleEnum, User
 from app.services import messaging, user_service
 
 
@@ -61,12 +61,20 @@ def test_nothing_is_sent_without_configured_channels(env):
 def test_reset_by_mobile_sms_and_sessions_are_revoked(env):
     client, db, user, sent, monkeypatch = env
     _enable(monkeypatch)
+    login = client.post("/auth/token", data={"username": user.username, "password": "old-secret"})
+    assert login.status_code == 200
+    old_session = {"Authorization": f"Bearer {login.json()['access_token']}"}
     unknown = client.post("/auth/password-reset/request", json={"identifier": "nobody"}).json()
     known = client.post("/auth/password-reset/request", json={"identifier": "۰۹۱۲ ۱۲۳ ۴۵۶۷"}).json()
     assert unknown == known                                   # همان پاسخ برای حساب ناموجود
     assert [s[:2] for s in sent] == [("sms", "09121234567")]
     code = _code(sent)
-    assert db.query(PasswordReset).one().code_hash != code    # خود کد ذخیره نمی‌شود
+    reset = db.query(PasswordReset).one()
+    assert reset.code_hash != code
+    # حسابی که پیش از اصلاح، دو کد باز داشته، پس از بازیابی هیچ کد بازی ندارد.
+    db.add(PasswordReset(user_id=user.id, code_hash=user_service._reset_hash(user.id, "123456"),
+                         channel="sms", created_at=reset.created_at - timedelta(seconds=1), expires_at=reset.expires_at))
+    db.commit()
 
     bad = client.post("/auth/password-reset/confirm", json={"identifier": "ali_admin", "code": "000000" if code != "000000" else "111111",
                                                            "new_password": "new-secret-1"})
@@ -77,10 +85,21 @@ def test_reset_by_mobile_sms_and_sessions_are_revoked(env):
     u = db.get(User, user.id)
     assert bcrypt_context.verify("new-secret-1", u.hashed_password)
     assert (u.token_version, u.failed_logins, u.must_change_password) == (4, 0, False)
+    assert db.query(PasswordReset).filter_by(used_at=None).count() == 0
+    assert client.get("/users/me", headers=old_session).status_code == 401
+    assert client.post("/auth/refresh", headers={"X-Requested-With": "pasineh"}).status_code == 401
     assert client.post("/auth/token", data={"username": "ali_admin", "password": "new-secret-1"}).status_code == 200
     # کد یک‌بارمصرف است
     again = client.post("/auth/password-reset/confirm", json={"identifier": "ali_admin", "code": code, "new_password": "other-pass"})
     assert again.status_code == 400
+    events = (db.query(AuditLog).filter(AuditLog.action.in_(("auth.reset_requested", "auth.password_reset")))
+              .order_by(AuditLog.id).all())
+    assert [(row.action, row.actor_id, row.target_id) for row in events] == [
+        ("auth.reset_requested", None, user.id), ("auth.password_reset", user.id, user.id),
+    ]
+    for row in events:
+        assert row.category == "auth" and row.organization_id == user.organization_id and row.details is None
+        assert code not in row.summary and "new-secret-1" not in row.summary and "09121234567" not in row.summary
 
 
 def test_email_fallback_attempt_limit_and_expiry(env):

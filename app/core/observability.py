@@ -14,11 +14,14 @@ import traceback
 from contextvars import ContextVar
 from datetime import datetime, timezone
 
+from fastapi.params import File
 from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, generate_latest
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 
-from app.core import request_context
+from app.core import operations_monitor, request_context
 
 REGISTRY = CollectorRegistry()
 HTTP_REQUESTS = Counter("pasineh_http_requests_total", "درخواست‌های HTTP", ["method", "route", "status"], registry=REGISTRY)
@@ -33,6 +36,10 @@ MESSAGES_RETRYING = Gauge("pasineh_outbox_retrying", "پیام‌هایی که �
 MESSAGES_FAILED = Gauge("pasineh_outbox_failed", "پیام‌های ناموفق", registry=REGISTRY)
 TASKS_FAILED = Gauge("pasineh_task_failures", "وظایف ناموفق بررسی‌نشده", registry=REGISTRY)
 QUEUE_DEPTH = Gauge("pasineh_celery_queue_depth", "طول صف Celery", registry=REGISTRY)
+QUEUE_HEARTBEAT_AGE = Gauge("pasineh_queue_heartbeat_age_seconds", "سن آخرین تپش اجرای صف", registry=REGISTRY)
+BACKUP_LAST_SUCCESS = Gauge("pasineh_backup_last_success_timestamp_seconds", "زمان آخرین بکاپ تأییدشده", registry=REGISTRY)
+UPLOAD_FAILURES = Gauge("pasineh_upload_failures_2m", "شمار خطاهای سمت سرور در بارگذاری فایل", registry=REGISTRY)
+OPERATIONS_ALERT = Gauge("pasineh_operations_alert", "هشدار فعال پایش، ۱ فعال، ۰ سالم، NaN نامعلوم", ["check"], registry=REGISTRY)
 POOL_IN_USE = Gauge("pasineh_db_pool_in_use", "اتصال‌های در حال استفاده این پردازش", registry=REGISTRY)
 EXCEPTIONS_OPEN = Gauge("pasineh_exceptions_open", "استثناهای باز", ["severity"], registry=REGISTRY)
 
@@ -157,6 +164,18 @@ class MetricsMiddleware:
             HTTP_SECONDS.labels(route).observe(time.perf_counter() - started)
             state = request_context.current.get() or {}
             HTTP_DB_QUERIES.labels(route).observe(state.get("queries", 0))
+            if status["code"] >= 500 and _is_file_upload(scope):
+                await run_in_threadpool(operations_monitor.mark_upload_failure)
+
+
+def _is_file_upload(scope) -> bool:
+    if scope["method"] not in ("POST", "PUT", "PATCH"):
+        return False
+    content_type = Headers(scope=scope).get("content-type", "").partition(";")[0].strip().lower()
+    if content_type != "multipart/form-data":
+        return False
+    dependant = getattr(scope.get("route"), "dependant", None)
+    return any(isinstance(field.field_info, File) for field in getattr(dependant, "body_params", ()))
 
 
 def render_metrics(db) -> bytes:
@@ -166,14 +185,20 @@ def render_metrics(db) -> bytes:
     from app.database import engine
     from app.models_productivity import ACTIVE_EXCEPTION_STATUSES, OperationException, OutboundMessage, TaskFailure
     from app.services import outbox_service
-    overview = outbox_service.overview(db)
-    MESSAGES_PENDING.set(overview["pending"])
-    MESSAGES_OLDEST.set(overview["oldest_pending_seconds"])
+    queue = outbox_service.queue_summary(db)
+    monitor = operations_monitor.snapshot(queue["oldest_pending_seconds"])
+    MESSAGES_PENDING.set(queue["pending"])
+    MESSAGES_OLDEST.set(queue["oldest_pending_seconds"])
     MESSAGES_RETRYING.set(db.query(OutboundMessage).filter(OutboundMessage.status == "pending", OutboundMessage.attempts > 0).count())
     MESSAGES_FAILED.set(db.query(OutboundMessage).filter(OutboundMessage.status == "failed").count())
     TASKS_FAILED.set(db.query(TaskFailure).filter(TaskFailure.status == "failed").count())
-    if overview["queue_depth"] is not None:
-        QUEUE_DEPTH.set(overview["queue_depth"])
+    unknown = float("nan")
+    QUEUE_DEPTH.set(monitor.queue_depth if monitor.queue_depth is not None else unknown)
+    QUEUE_HEARTBEAT_AGE.set(monitor.queue_heartbeat_age_seconds if monitor.queue_heartbeat_age_seconds is not None else unknown)
+    BACKUP_LAST_SUCCESS.set(monitor.backup_last_success_at.timestamp() if monitor.backup_last_success_at else unknown)
+    UPLOAD_FAILURES.set(monitor.upload_failures if monitor.upload_failures is not None else unknown)
+    for check in monitor.checks:
+        OPERATIONS_ALERT.labels(check.key).set(unknown if check.status == "unknown" else int(check.status != "ok"))
     in_use = getattr(engine.pool, "checkedout", None)
     if in_use is not None:
         POOL_IN_USE.set(in_use())

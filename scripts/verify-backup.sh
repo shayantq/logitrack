@@ -1,24 +1,51 @@
 #!/usr/bin/env bash
-# تمرین بازیابی بکاپ (فصل ۳۴): بکاپ را در کانتینر موقت PostgreSQL بدون شبکه بازیابی و سالم بودنش را می‌سنجد.
+# تمرین بازیابی بکاپ: جفت دیتابیس و فایل‌ها در کانتینر موقت بدون شبکه بازیابی می‌شود.
 # این اسکریپت به دیتابیس زنده وصل نمی‌شود و دستوری روی سرویس‌های در حال کار اجرا نمی‌کند.
 #
-#   cd /opt/logitrack && DRILL_ENV=production bash scripts/verify-backup.sh    # تازه‌ترین بکاپ
+#   cd /opt/logitrack && DRILL_ENV=production bash scripts/verify-backup.sh    # تازه‌ترین جفت کامل
+#   bash scripts/verify-backup.sh backups/nightly-YYYYMMDD-HHMMSS
 #   DRILL_ENV=local bash scripts/verify-backup.sh backups/db-20261026-0300.sql.gz
 #
 # نام‌های شناخته‌شده: db-*.sql.gz، pre-deploy-*.sql.gz، nightly-*.sql.gz.enc و nightly-db-*.sql.gz.gpg (scripts/backup-nightly.sh).
 # فایل رمزشده با BACKUP_KEY_FILE (پیش‌فرض /root/.pasineh-backup-key) باز می‌شود. مسیر کلید به openssl یا gpg داده می‌شود و خود کلید
 # در آرگومان پردازش، خروجی یا لاگ نمی‌آید. اگر کنار فایل .sha256 باشد، اول همان سنجیده می‌شود.
-# فایل nightly-media-*.tar.gz.gpg فقط باز و شمارش می‌شود (بدون docker و بدون نوشتن روی دیسک).
+# دادن مسیر یک فایل، امکان بررسی بکاپ‌های قدیمی را حفظ می‌کند.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
+source scripts/backup-set.sh
 
-FILE="${1:-$(ls -1t backups/db-*.sql.gz backups/pre-deploy-*.sql.gz backups/nightly-*.sql.gz.enc backups/nightly-db-*.sql.gz.gpg 2>/dev/null | head -n 1 || true)}"
+OUT="${BACKUP_DIR:-backups}"
+DRILL_LOG="${BACKUP_DRILL_LOG:-$OUT/restore-drills.log}"
+FILE="${1:-}"
+PAIR_DIRECTORY=""
+PAIR_STAMP=""
+MEDIA=""
+if [[ -d "$FILE" ]]; then
+  PAIR_DIRECTORY=${FILE%/}
+  pair_name=${PAIR_DIRECTORY##*/}
+  PAIR_STAMP=${pair_name#nightly-}
+  [[ "$pair_name" == "nightly-$PAIR_STAMP" ]] || { echo "❌ نام پوشهٔ جفت‌بکاپ معتبر نیست." >&2; exit 1; }
+elif [[ -z "$FILE" ]]; then
+  available=""
+  if [[ -d "$OUT" ]]; then available=$(backup_set_candidates "$OUT"); fi
+  IFS=$'\t' read -r PAIR_STAMP relative _ <<< "$available"
+  if [[ -n "$PAIR_STAMP" ]]; then
+    PAIR_DIRECTORY="$OUT/$relative"
+  else
+    FILE=$(ls -1t "$OUT"/db-*.sql.gz "$OUT"/pre-deploy-*.sql.gz "$OUT"/nightly-*.sql.gz.enc 2>/dev/null | head -n 1 || true)
+  fi
+fi
+if [[ -n "$PAIR_DIRECTORY" ]]; then
+  backup_set_check "$PAIR_DIRECTORY" "$PAIR_STAMP"
+  FILE="$PAIR_DIRECTORY/nightly-db-$PAIR_STAMP.sql.gz.gpg"
+  MEDIA="$PAIR_DIRECTORY/nightly-media-$PAIR_STAMP.tar.gz.gpg"
+fi
 if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
-  echo "❌ فایل بکاپ پیدا نشد (backups/db-*.sql.gz، pre-deploy-*.sql.gz، nightly-*.sql.gz.enc، nightly-db-*.sql.gz.gpg)." >&2
+  echo "❌ جفت‌بکاپ کامل یا فایل بکاپ قدیمی پیدا نشد. برای بررسی یک فایل، مسیرش را مستقیم بدهید." >&2
   exit 1
 fi
-if [ -f "$FILE.sha256" ]; then
+if [[ -z "$MEDIA" && -f "$FILE.sha256" ]]; then
   (cd "$(dirname "$FILE")" && sha256sum -c --quiet "$(basename "$FILE").sha256") || { echo "❌ checksum فایل نمی‌خواند؛ فایل خراب یا ناقص است." >&2; exit 1; }
 fi
 need_key() {
@@ -50,16 +77,16 @@ case "$FILE" in
 esac
 
 SOURCE="$(cd "$(dirname "$FILE")" && (pwd -W 2>/dev/null || pwd))/$(basename "$FILE")"
-NAME="pasineh_backup_verify_$$"
+NAME="pasineh_backup_verify_$$_$RANDOM"
 TABLES="organizations users products warehouses inventories stock_movements stock_documents orders audit_logs"
 REQUIRED="organizations alembic_version"
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
+cleanup() { docker rm -fv "$NAME" >/dev/null 2>&1 || true; }
 
 echo "📦 بکاپ: $FILE ($(du -h "$FILE" | cut -f1))"
 # بدون شبکه و بدون پورت باز: این کانتینر به هیچ سرویسی دسترسی ندارد. بکاپ فقط‌خواندنی وصل می‌شود.
 docker run -d --name "$NAME" --network none --mount "type=bind,source=$SOURCE,target=/backup/source,readonly" \
   -e POSTGRES_PASSWORD=verify -e POSTGRES_DB=logitrack postgres:16-alpine >/dev/null
+trap cleanup EXIT
 ready=0
 for _ in $(seq 1 60); do
   if docker exec "$NAME" sh -c 'pg_isready -q -U postgres -d logitrack && psql -U postgres -d logitrack -c "select 1"' >/dev/null 2>&1; then
@@ -74,6 +101,7 @@ if [ "$ready" -ne 1 ]; then
 fi
 
 RESTORE_STARTED=$(date +%s)
+BACKUP_AGE_SECONDS=$((RESTORE_STARTED - $(date -r "$FILE" +%s)))
 case "$FILE" in
   *.enc)
     # تصویر postgres ابزار openssl ندارد: روی میزبان باز می‌شود و فقط داخل همین کانتینر موقت می‌ماند
@@ -97,7 +125,23 @@ if ! docker exec "$NAME" sh -c 'gunzip -c /tmp/restore.sql.gz | tail -n 5 | grep
   exit 1
 fi
 echo "♻️  بازیابی در دیتابیس موقت..."
-docker exec "$NAME" sh -c 'gunzip -c /tmp/restore.sql.gz | psql -q -v ON_ERROR_STOP=1 -U postgres -d logitrack' >/dev/null
+# dump مالکیت و مجوزهای نقش‌های جدا را نگه می‌دارد. در تمرین، این دو نقش فقط برای بازیابی مالکیت‌اند.
+docker exec -i "$NAME" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d logitrack \
+  -v "runtime_role=${APP_DB_USER:-pasineh_app}" -v "migration_role=${MIGRATION_DB_USER:-pasineh_migrator}" <<'SQL'
+SELECT DISTINCT format('CREATE ROLE %I NOLOGIN', role_name)
+FROM (VALUES (:'runtime_role'), (:'migration_role')) AS restore_roles(role_name)
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name)
+\gexec
+SQL
+docker exec "$NAME" sh -c 'set -o pipefail; gunzip -c /tmp/restore.sql.gz | psql -q -v ON_ERROR_STOP=1 -U postgres -d logitrack' >/dev/null
+SCOPE=database
+MEDIA_FILES=0
+if [[ -n "$MEDIA" ]]; then
+  SCOPE=pair
+  echo "♻️  بازیابی فایل‌ها در همان محیط موقت..."
+  MEDIA_FILES=$(gpg_decrypt "$MEDIA" | docker exec -i "$NAME" sh -ec \
+    'mkdir /tmp/restore-media; tar xzf - -C /tmp/restore-media; find /tmp/restore-media -type f | wc -l')
+fi
 RESTORE_SECONDS=$(( $(date +%s) - RESTORE_STARTED ))
 
 count() { docker exec "$NAME" psql -U postgres -d logitrack -tAc "SELECT count(*) FROM $1" 2>/dev/null | tr -d '[:space:]'; }
@@ -117,16 +161,20 @@ for TABLE in $REQUIRED; do
   fi
 done
 
-BACKUP_AGE_MINUTES=$(( ( $(date +%s) - $(date -r "$FILE" +%s) ) / 60 ))
+BACKUP_AGE_MINUTES=$((BACKUP_AGE_SECONDS / 60))
 DRILL_LABEL="${DRILL_ENV:-unlabeled}"
 echo "🏷️  محیط: $DRILL_LABEL"
-echo "⏱️  عمر بکاپ هنگام تمرین: ${BACKUP_AGE_MINUTES} دقیقه — زمان باز کردن و بازیابی: ${RESTORE_SECONDS} ثانیه"
-mkdir -p backups
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) env=${DRILL_LABEL} file=$(basename "$FILE") rpo_minutes=${BACKUP_AGE_MINUTES} rto_seconds=${RESTORE_SECONDS} status=${status}" >> backups/restore-drills.log
+echo "⏱️  عمر بکاپ هنگام تمرین: ${BACKUP_AGE_SECONDS} ثانیه — زمان باز کردن و بازیابی: ${RESTORE_SECONDS} ثانیه"
+mkdir -p -- "$(dirname "$DRILL_LOG")"
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) env=${DRILL_LABEL} file=$(basename "$FILE") scope=${SCOPE} rpo_minutes=${BACKUP_AGE_MINUTES} backup_age_seconds=${BACKUP_AGE_SECONDS} rto_seconds=${RESTORE_SECONDS} media_files=${MEDIA_FILES} status=${status}" >> "$DRILL_LOG"
 version=$(docker exec "$NAME" psql -U postgres -d logitrack -tAc "SELECT version_num FROM alembic_version" | tr -d '[:space:]')
 echo "🧬 نسخه دیتابیس در بکاپ: $version"
 if [ "$status" -eq 0 ]; then
-  echo "✅ بکاپ سالم است و قابل بازیابی است. فقط دیتابیس سنجیده شد؛ بکاپ فایل‌ها (media-*) جداست."
+  if [[ "$SCOPE" == pair ]]; then
+    echo "✅ دیتابیس و ${MEDIA_FILES} فایل در محیط موقت بازیابی شدند."
+  else
+    echo "✅ بازیابی بکاپ دیتابیس در محیط موقت موفق بود."
+  fi
 else
   echo "❌ بکاپ ناقص است؛ اسکریپت بکاپ شبانه را بررسی کنید." >&2
 fi

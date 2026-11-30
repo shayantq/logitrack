@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.core.tenancy import SKIP_TENANT_FILTER
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope
 from app.models import Organization, OrganizationRequest, PROFILE_FIELDS, RoleEnum, User, Warehouse
 from app.schemas.organization import (
     OrganizationRequestApprove, OrganizationRequestCreate, OrganizationRequestReject,
@@ -28,8 +28,9 @@ _CODE_ALPHABET = string.ascii_uppercase + string.digits
 def _new_tracking_code(db: Session) -> str:
     while True:
         code = "REQ-" + "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
-        if not db.query(OrganizationRequest).filter(OrganizationRequest.tracking_code == code).first():
-            return code
+        with lookup_scope(db, "organization_request", code):
+            if not db.query(OrganizationRequest.id).filter(OrganizationRequest.tracking_code == code).first():
+                return code
 
 
 def fake_tracking_code() -> str:
@@ -38,34 +39,38 @@ def fake_tracking_code() -> str:
 
 
 def submit_request(db: Session, data: OrganizationRequestCreate, requester_ip: str | None) -> OrganizationRequest:
-    duplicate = db.query(OrganizationRequest).filter(
-        OrganizationRequest.national_id == data.national_id,
-        OrganizationRequest.status == "pending",
-    ).first()
+    with lookup_scope(db, "pending_organization_request", data.national_id):
+        duplicate = db.query(OrganizationRequest.tracking_code).filter(
+            OrganizationRequest.national_id == data.national_id,
+            OrganizationRequest.status == "pending",
+        ).first()
     if duplicate:
         raise ConflictError(
             f"برای این شناسه ملی از قبل یک درخواست در حال بررسی وجود دارد (کد پیگیری: {duplicate.tracking_code})."
         )
-    if db.query(Organization).filter(Organization.national_id == data.national_id).first():
-        raise ConflictError("سازمانی با این شناسه ملی قبلاً در پسینه ثبت شده است.")
+    with lookup_scope(db, "organization_national_id", data.national_id):
+        if db.query(Organization.id).filter(Organization.national_id == data.national_id).first():
+            raise ConflictError("سازمانی با این شناسه ملی قبلاً در پسینه ثبت شده است.")
 
+    code = _new_tracking_code(db)
     request = OrganizationRequest(
-        tracking_code=_new_tracking_code(db),
+        tracking_code=code,
         status="pending",
         requester_ip=requester_ip,
         **data.model_dump(exclude={"company_fax"}),
     )
-    db.add(request)
-    messaging.organization_request_received(db, request)
-    db.commit()
-    db.refresh(request)
+    with lookup_scope(db, "organization_request", code):
+        db.add(request)
+        messaging.organization_request_received(db, request)
+        db.commit()
+        db.refresh(request)
     return request
 
 
 def get_public_status(db: Session, tracking_code: str) -> OrganizationRequest:
-    request = db.query(OrganizationRequest).filter(
-        OrganizationRequest.tracking_code == tracking_code.strip().upper()
-    ).first()
+    code = tracking_code.strip().upper()
+    with lookup_scope(db, "organization_request", code):
+        request = db.query(OrganizationRequest).filter(OrganizationRequest.tracking_code == code).first()
     if request is None:
         raise NotFoundError("درخواستی با این کد پیگیری یافت نشد.")
     return request

@@ -100,12 +100,12 @@ docker compose exec web python create_admin.py <username> <password>
 `docker-compose.prod.yml` روی همان `docker-compose.yml` سوار می‌شود: Caddy با گواهی HTTPS خودکار جلوی برنامه، پورت مستقیم برنامه فقط روی خود سرور، آی‌پی واقعی کاربران و یک پردازش گزارش برای سرور کم‌رم. در `.env` سرور (کنار `SECRET_KEY` و `POSTGRES_PASSWORD` واقعی):
 
 ```bash
-COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml:docker-compose.db-roles.yml
 DOMAIN=example.ir            # رکورد A دامنه و www باید به آی‌پی سرور اشاره کند
 WEB_PORT=127.0.0.1:8001
 ```
 
-سپس `docker compose up -d --build` و ساخت ادمین پلتفرم با `docker compose exec web python create_admin.py`. پورت‌های 80 و 443 باید در فایروال باز باشند. داده نمونه (`seed_demo_data.py`) را روی سرور اصلی اجرا نکنید.
+برای راه‌اندازی اولیه، مراحل آماده‌سازی نقش‌های دیتابیس را طی کنید و با `docker compose exec web python create_admin.py` ادمین پلتفرم را بسازید. پورت‌های 80 و 443 برای Caddy باز می‌شوند. به‌روزرسانی استک فعال با انتشار ایمیج از مسیر زیر انجام می‌شود. [آماده‌سازی نقش‌ها](docs/security.md) · [راهنمای انتشار](docs/runbooks.md)
 
 ## نسخه نمایشی خصوصی
 
@@ -188,7 +188,7 @@ frontend ─────────┴─► e2e ─► deploy ─► report
 | `Tests (Pytest)` | کل زنجیره مایگریشن‌ها روی PostgreSQL خالی (بالا ← برگشت کامل ← بالا) و `alembic check` برای تطابق مدل‌ها؛ سپس تست‌های واحد، API و یکپارچگی با گزارش پوشش کد (`pytest-report.xml` و `coverage.xml` به‌صورت Artifact) |
 | `Frontend build` | `npm ci`، بررسی TypeScript و build اپ React |
 | `E2E (Playwright)` | کل استک با Docker Compose، داده نمونه و تست سرتاسری؛ هر بررسی ناموفق در صفحه اجرا (Annotation و Job Summary) نمایش داده می‌شود و لاگ و اسکرین‌شات‌ها Artifact می‌شوند |
-| `Deploy preflight` / `Deploy` | فقط push روی `main` و بعد از موفقیت همه مراحل، و فقط اگر Secretهای سرور تنظیم شده باشند: پشتیبان دیتابیس، دریافت آخرین نسخه، `docker compose up -d --build` (مایگریشن‌ها خودکار)، بررسی `/health` روی سرور و روی دامنه |
+| `Deploy preflight` / `Deploy` | روی push به `main` پس از موفقیت تست‌ها و با `PASINEH_DEPLOY_ENABLED=true`، ایمیج انتشار اسکن می‌شود و با digest ثابت به فرمان محدود سرور تحویل داده می‌شود. بکاپ و نتیجهٔ سلامت در گزارش انتشار ثبت می‌شوند. |
 | `Report` | جدول نتیجه همه مراحل در Job Summary |
 
 اجرای همین بررسی‌ها روی سیستم خودتان:
@@ -199,18 +199,19 @@ ruff check .
 pytest --cov
 ```
 
-مرحله `deploy` تا وقتی Secretهای زیر در **Settings ← Secrets and variables ← Actions** تعریف نشده باشند، بدون خطا رد می‌شود:
+برای آماده‌سازی استقرار خودکار، ابتدا بخش «کاربر استقرار و SSH» و «انتشار ایمیج و برگشت نسخه» را بررسی کنید. متغیر `PASINEH_DEPLOY_ENABLED` و Secretهای زیر در تنظیمات GitHub Actions استفاده می‌شوند. [امنیت استقرار](docs/security.md) · [راهنمای انتشار](docs/runbooks.md)
+
+اگر پیام آخرین کامیت پوش شامل `[ci only]` باشد، بررسی‌های CI اجرا می‌شوند و استقرار برای اجرای جداگانه می‌ماند.
 
 | Secret | مقدار |
 |---|---|
 | `DEPLOY_HOST` | آدرس یا IP سرور |
-| `DEPLOY_USER` | کاربر SSH روی سرور (عضو گروه `docker`) |
-| `DEPLOY_PATH` | مسیر کلون مخزن روی سرور، مثلاً `/opt/logitrack` |
+| `DEPLOY_USER` | حساب محدود `pasineh-deploy` |
 | `DEPLOY_SSH_KEY` | کلید خصوصی SSH مخصوص استقرار |
-| `DEPLOY_KNOWN_HOSTS` | خروجی `ssh-keyscan -p <port> <host>` |
+| `DEPLOY_KNOWN_HOSTS` | کلید میزبان که اثر انگشتش از راه مستقل تأیید شده است |
 | `DEPLOY_PORT` | (اختیاری) پورت SSH؛ پیش‌فرض 22 |
 
-روی سرور، مخزن یک‌بار کلون و فایل `.env` (با `SECRET_KEY` و `POSTGRES_PASSWORD` واقعی) ساخته می‌شود؛ `.env` هرگز در Git قرار نمی‌گیرد.
+پیکربندی Compose و اسکریپت انتشار و بکاپ در مسیر ثابت سرور و تحت مالکیت مدیر سامانه نصب می‌شوند. استک فعلی همراه با فایل `.env` و حساب‌های دیتابیس آماده می‌ماند تا به‌روزرسانی با ایمیج جدید اجرا شود. [نقش‌های دیتابیس و حساب انتشار](docs/security.md)
 
 ## مایگریشن دیتابیس
 

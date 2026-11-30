@@ -13,7 +13,8 @@ from app.core import storage
 from app.core.rate_limit import driver_signup_limiter
 from app.core.security import bcrypt_context, create_access_token
 from app.core.tenancy import set_tenant
-from app.models import DriverInvite, Inventory, Organization, Product, RoleEnum, User, Vehicle, Warehouse
+from app.models import DriverDocument, DriverInvite, Inventory, Organization, Product, RoleEnum, User, Vehicle, Warehouse
+from app.services import driver_document_service
 from tests.factories import order_payload
 
 PASSWORD = "secret123"
@@ -137,6 +138,9 @@ def test_invite_signup_creates_incomplete_driver_in_inviting_org(env):
     me = client.get("/users/me", headers=_auth(token)).json()
     assert me["role"] == "driver" and me["driver_status"] == "incomplete"
     assert me["organization"]["slug"] == "alpha"
+    restored = client.post("/auth/refresh", headers={"X-Requested-With": "pasineh"})
+    assert restored.status_code == 200
+    assert client.get("/users/me", headers=_auth(restored.json()["access_token"])).json()["username"] == me["username"]
 
     app = client.get("/driver-onboarding", headers=_auth(token)).json()
     assert app["mobile"] == "09121112233" and app["first_name"] == "علی" and app["invite_label"] == "رانندگان قزوین"
@@ -304,7 +308,10 @@ def test_documents_visible_only_to_driver_and_own_org_admin(env):
 
     own_admin = client.get(url, headers=_auth(orgs["alpha"]["admin"]))
     assert own_admin.status_code == 200 and own_admin.content == TINY_PNG
-    assert own_admin.headers["cache-control"].startswith("private")
+    assert own_admin.headers["cache-control"] == "no-store"
+    owner = client.get("/driver-onboarding/documents/national_card", headers=_auth(token))
+    assert owner.status_code == 200 and owner.content == TINY_PNG
+    assert owner.headers["cache-control"] == "no-store"
     assert client.get(f"/drivers/{driver_id}/documents/video", headers=_auth(orgs["alpha"]["admin"])).content == TINY_MP4
 
     assert client.get(url, headers=_auth(orgs["beta"]["admin"])).status_code == 404      # سازمان دیگر
@@ -314,6 +321,87 @@ def test_documents_visible_only_to_driver_and_own_org_admin(env):
     assert client.get(url).status_code == 401                                            # بدون لاگین
     # فایل‌ها هیچ مسیر عمومی ندارند
     assert client.get("/media/drivers").status_code == 404
+
+
+def test_rejected_driver_replaces_expired_file_then_resubmits(env):
+    client, db, _, orgs = env
+    admin = orgs["alpha"]["admin"]
+    token, driver_id = _submitted_driver(client, admin)
+    application = f"/drivers/applications/{driver_id}"
+    result = client.post(f"{application}/reject", json={"reason": "مدرک خوانا نیست"}, headers=_auth(admin))
+    assert result.status_code == 200
+    reviewed_at = datetime.fromisoformat(result.json()["reviewed_at"])
+
+    set_tenant(db, admin.organization_id)
+    rows = db.query(DriverDocument).filter_by(user_id=driver_id).all()
+    deadlines = {d.kind: d.expires_at for d in rows if d.expires_at is not None}
+    assert deadlines == dict.fromkeys(driver_document_service.IDENTITY_KINDS, reviewed_at + timedelta(days=90))
+    card = next(d for d in rows if d.kind == "national_card")
+    old_file = storage.path_of(card.file_path)
+    card.expires_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.commit()
+
+    owner_documents = "/driver-onboarding/documents/national_card"
+    assert client.get(owner_documents, headers=_auth(token)).status_code == 404
+    assert client.get(f"/drivers/{driver_id}/documents/national_card", headers=_auth(admin)).status_code == 404
+    assert client.post("/driver-onboarding/submit", headers=_auth(token)).status_code == 400
+
+    upload = client.post(owner_documents, files={"file": ("replacement.png", TINY_PNG, "image/png")}, headers=_auth(token))
+    assert upload.status_code == 200, upload.text
+    assert not old_file.exists()
+    db.refresh(card)
+    assert card.expires_at == card.uploaded_at + timedelta(days=90)
+    assert client.post("/driver-onboarding/submit", headers=_auth(token)).status_code == 200
+    assert db.query(DriverDocument).filter(DriverDocument.user_id == driver_id, DriverDocument.expires_at.is_not(None)).count() == 0
+    events = client.get("/users/activity-log?category=drivers", headers=_auth(admin)).json()["items"]
+    expired = [item for item in events if item["action"] == "driver.document_expired"]
+    assert [(item["target_id"], item["details"]) for item in expired] == [(driver_id, {"kind": "national_card"})]
+
+
+def test_deactivation_and_purge_preserve_other_files_and_retry_failures(env, monkeypatch):
+    client, db, _, orgs = env
+    admin = orgs["alpha"]["admin"]
+    token, driver_id = _submitted_driver(client, admin)
+    account = f"/users/{driver_id}"
+    application = f"/drivers/applications/{driver_id}"
+    assert client.post(f"{account}/deactivate", headers=_auth(admin)).status_code == 200
+    assert client.get("/driver-onboarding/documents/selfie", headers=_auth(token)).status_code == 401
+    set_tenant(db, admin.organization_id)
+    documents = db.query(DriverDocument).filter_by(user_id=driver_id)
+    assert documents.filter(DriverDocument.expires_at.is_not(None)).count() == 4
+    assert client.post(f"{account}/activate", headers=_auth(admin)).status_code == 200
+    assert documents.filter(DriverDocument.expires_at.is_not(None)).count() == 0
+    assert client.post(f"{account}/deactivate", headers=_auth(admin)).status_code == 200
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    card = documents.filter_by(kind="national_card").one()
+    vehicle = documents.filter_by(kind="vehicle_card").one()
+    card_path, vehicle_path = card.file_path, vehicle.file_path
+    card.expires_at = now
+    db.commit()
+    assert client.post(f"{account}/activate", headers=_auth(admin)).status_code == 200
+    assert documents.filter(DriverDocument.expires_at.is_not(None)).count() == 1
+    assert client.post(f"{application}/approve", headers=_auth(admin)).status_code == 400
+    reviewed = client.get(application, headers=_auth(admin)).json()
+    assert reviewed["driver_status"] == "submitted" and "national_card" in reviewed["missing"]
+    assert storage.path_of(card_path) is not None
+
+    with monkeypatch.context() as patch:
+        def unavailable_disk(*args, **kwargs):
+            raise PermissionError("test filesystem failure")
+
+        patch.setattr(storage, "delete", unavailable_disk)
+        assert driver_document_service.purge_expired(db, now) == {"deleted": 0, "retry": 1}
+    assert storage.path_of(card_path) is not None
+    assert driver_document_service.purge_expired(db, now) == {"deleted": 1, "retry": 0}
+    assert driver_document_service.purge_expired(db, now) == {"deleted": 0, "retry": 0}
+    assert documents.filter_by(kind="national_card").one_or_none() is None and storage.path_of(card_path) is None
+    assert documents.filter_by(kind="vehicle_card").one().expires_at is None and storage.path_of(vehicle_path) is not None
+    events = client.get("/users/activity-log?category=drivers", headers=_auth(admin)).json()["items"]
+    expired = [item for item in events if item["action"] == "driver.document_expired"]
+    assert [(item["target_id"], item["details"]) for item in expired] == [(driver_id, {"kind": "national_card"})]
+    other_org = client.get("/users/activity-log?category=drivers", headers=_auth(orgs["beta"]["admin"]))
+    assert all(item["action"] != "driver.document_expired" for item in other_org.json()["items"])
 
 
 # ---------------------------------------------------------------------------

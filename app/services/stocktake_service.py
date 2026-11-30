@@ -32,6 +32,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.iran import fa_digits
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope
 from app.core.wms import ABC_COUNT_DAYS, AVAILABLE
 from app.models import Inventory, Location, Product, StockBalance, Stocktake, StocktakeLine, User, Warehouse
 from app.services import audit_service, control_settings, location_service, notification_service, permission_service, stock_ledger
@@ -57,8 +58,9 @@ def _new_code(db: Session) -> str:
     alphabet = string.ascii_uppercase + string.digits
     while True:
         code = "ST-" + "".join(secrets.choice(alphabet) for _ in range(6))
-        if not db.query(Stocktake.id).filter(Stocktake.code == code).first():
-            return code
+        with lookup_scope(db, "stocktakes_code", code):
+            if not db.query(Stocktake.id).filter(Stocktake.code == code).execution_options(**SKIP_TENANT_FILTER).first():
+                return code
 
 
 def _ensure_staff(user: User) -> None:

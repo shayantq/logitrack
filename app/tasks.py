@@ -32,7 +32,7 @@ from celery.signals import after_setup_logger, after_setup_task_logger, before_t
 
 from app.core import observability, request_context
 from app.celery_app import celery_app
-from app.core.tenancy import set_tenant
+from app.core.tenancy import set_system_scope, set_tenant
 from app.database import SessionLocal
 from app.models import Product, Order, Inventory
 from app.services import notification_service
@@ -82,14 +82,20 @@ def _tenant_session(organization_id: int):
         raise TaskContextError("وظیفه بدون شناسه سازمان معتبر اجرا نمی‌شود.")
     db = SessionLocal()
     try:
+        set_tenant(db, organization_id)
         organization = db.get(Organization, organization_id)
         if organization is None or organization.is_active is False:
             raise TaskContextError(f"سازمان {organization_id} برای اجرای وظیفه معتبر نیست.")
-        set_tenant(db, organization_id)
         observability.task_organization.set(organization_id)
     except Exception:
         db.close()
         raise
+    return db
+
+
+def _system_session():
+    db = SessionLocal()
+    set_system_scope(db)
     return db
 
 
@@ -140,7 +146,7 @@ def _end_task_context(task=None, state=None, **_):
 def _record_task_failure(sender=None, task_id=None, exception=None, **_):
     """هر وظیفه شکست‌خورده برای کارکنان پلتفرم دیده می‌شود؛ خطای ثبت نباید خطای اصلی را بپوشاند."""
     from app.services import outbox_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         outbox_service.record_failure(db, getattr(sender, "name", "unknown"), exception, task_id=task_id)
     except Exception:
@@ -309,7 +315,7 @@ def check_low_stock_task():
     این تسک سیستمی است و برای همه سازمان‌ها اجرا می‌شود؛ هر اعلان به سازمان
     همان ردیف موجودی تعلق می‌گیرد.
     """
-    db = SessionLocal()
+    db = _system_session()
     created_count = 0
     try:
         inventories = db.query(Inventory).options(
@@ -334,7 +340,7 @@ def check_low_stock_task():
 @celery_app.task(name="tasks.expire_overdue_orders")
 def expire_overdue_orders_task():
     """سیستمی و برای همه سازمان‌ها: موجودی برمی‌گردد، خودرو آزاد و تاریخچه ثبت می‌شود."""
-    db = SessionLocal()
+    db = _system_session()
     try:
         return {"expired_orders": expire_overdue_orders(db)}
     finally:
@@ -345,7 +351,7 @@ def expire_overdue_orders_task():
 def refresh_current_prices_task():
     """قیمت‌های تاریخ‌داری که امروز شروع می‌شوند در قیمت فعلی کالاها (کش) قرار گیرند — همه سازمان‌ها."""
     from app.services import catalog_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         return {"updated_products": catalog_service.refresh_all_cached_prices(db)}
     finally:
@@ -357,7 +363,7 @@ def recalculate_reorder_points_task():
     """هر شب: نقطه سفارش اقلام «خودکار» از تقاضای تازه دوباره محاسبه می‌شود — هر سازمان با Session جدای خودش."""
     from app.models import Organization
     from app.services import replenishment_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         org_ids = [o.id for o in db.query(Organization.id).filter(Organization.is_active.is_(True)).all()]
     finally:
@@ -378,7 +384,7 @@ def recalculate_reorder_points_task():
 
 def _each_organization(work, label: str, task_name: str) -> dict:
     from app.models import Organization
-    db = SessionLocal()
+    db = _system_session()
     try:
         org_ids = [o.id for o in db.query(Organization.id).filter(Organization.is_active.is_(True)).all()]
     finally:
@@ -401,7 +407,7 @@ def _each_organization(work, label: str, task_name: str) -> dict:
 def _record_organization_failure(task_name: str, error: Exception, organization_id: int) -> None:
     """شکست یک سازمان بقیه را متوقف نمی‌کند، ولی باید دیده شود."""
     from app.services import outbox_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         outbox_service.record_failure(db, task_name, error, organization_id=organization_id)
     except Exception:
@@ -441,11 +447,17 @@ def reconcile_stock_task():
     return _each_organization(lambda db: exception_service.detect(db, current_tenant(db), reconcile=True), "تطبیق موجودی", "tasks.reconcile_stock")
 
 
+@celery_app.task(name="tasks.monitor_queue", ignore_result=True)
+def monitor_queue_task():
+    from app.core import operations_monitor
+    operations_monitor.mark_queue_heartbeat()
+
+
 @celery_app.task(name="tasks.publish_messages", soft_time_limit=240, time_limit=280, ignore_result=True)
 def publish_messages_task():
     """هر ۱۵ ثانیه: پیام‌های موعدرسیده ارسال می‌شوند؛ Lease مانع برداشتن هم‌زمان یک پیام است."""
     from app.services import outbox_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         return outbox_service.publish_due(db)
     finally:
@@ -455,7 +467,7 @@ def publish_messages_task():
 @celery_app.task(name="tasks.export_tenant", soft_time_limit=1200, time_limit=1260)
 def export_tenant_task(export_id: int):
     from app.services import platform_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         return platform_service.build_export(db, export_id)
     finally:
@@ -466,7 +478,7 @@ def export_tenant_task(export_id: int):
 def erase_deprovisioned_task():
     """هر روز: سازمان‌هایی که مهلت خروجشان گذشته پاک‌سازی می‌شوند."""
     from app.services import platform_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         return {"erased": platform_service.erase_due(db)}
     finally:
@@ -477,7 +489,7 @@ def erase_deprovisioned_task():
 def purge_operations_records_task():
     """هر روز: سوابق قدیمی پاک می‌شوند، خروجی‌هایی که lease اجرایشان گذشته ناموفق ثبت می‌شوند و فایل خروجی بی‌صاحب می‌رود."""
     from app.services import outbox_service, platform_service
-    db = SessionLocal()
+    db = _system_session()
     try:
         result = outbox_service.purge_old(db)
         result["stale_exports"] = platform_service.fail_stale_exports(db)
@@ -485,6 +497,13 @@ def purge_operations_records_task():
         return result
     finally:
         db.close()
+
+
+@celery_app.task(name="tasks.purge_driver_identity_documents")
+def purge_driver_identity_documents_task():
+    from app.services import driver_document_service
+    with _system_session() as db:
+        return driver_document_service.purge_expired(db)
 
 
 @celery_app.task(name="tasks.classify_abc")

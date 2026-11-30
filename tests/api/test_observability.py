@@ -6,11 +6,13 @@ import json
 import logging
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import event
 
-from app.core import observability, request_context
+from app.core import observability, operations_monitor, request_context
 from app.core.security import create_access_token
 from app.core.tenancy import set_tenant
 from app.database import pool_options
@@ -93,8 +95,10 @@ def test_metrics_need_the_exact_token(env, monkeypatch):
     monkeypatch.setenv("METRICS_TOKEN", "metrics-secret")
     assert env.client.get("/internal/metrics").status_code == 404
     assert env.client.get("/internal/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 404
+    assert env.client.get("/internal/metrics", headers={"Authorization": "metrics-secret"}).status_code == 404
     assert env.client.get("/internal/metrics", headers=_auth(env.admin)).status_code == 404
-    assert env.client.get("/internal/metrics", headers={"Authorization": "Bearer metrics-secret"}).status_code == 200
+    result = env.client.get("/internal/metrics", headers={"Authorization": "Bearer metrics-secret"})
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
 
 
 def test_metrics_use_route_templates_not_real_identifiers(env, monkeypatch):
@@ -105,8 +109,65 @@ def test_metrics_use_route_templates_not_real_identifiers(env, monkeypatch):
     assert 'route="/public/track/{code}"' in body and 'route="/orders/{order_id}"' in body
     assert "LT-SECRETCODE" not in body and "987654" not in body and "adm" not in body.replace("pasineh", "")
     for name in ("pasineh_http_request_seconds_bucket", "pasineh_http_db_queries_bucket", "pasineh_db_query_seconds_bucket", "pasineh_outbox_pending",
-                 "pasineh_outbox_oldest_seconds", "pasineh_outbox_retrying", "pasineh_task_failures", "pasineh_exceptions_open"):
+                 "pasineh_outbox_oldest_seconds", "pasineh_outbox_retrying", "pasineh_task_failures", "pasineh_exceptions_open",
+                 "pasineh_queue_heartbeat_age_seconds", "pasineh_backup_last_success_timestamp_seconds", "pasineh_upload_failures_2m",
+                 "pasineh_operations_alert"):
         assert name in body
+
+
+def test_monitor_counts_redis_priorities_and_expires_upload_buckets(monkeypatch):
+    bus = MagicMock()
+    pipe = bus.pipeline.return_value.__enter__.return_value
+    pipe.get.return_value = pipe
+    pipe.mget.return_value = pipe
+    pipe.execute.return_value = [2, 1, 5, 3, b"1950", [b"2", b"3", None]]
+    monkeypatch.setattr(operations_monitor, "_redis", lambda: bus)
+    assert operations_monitor._redis_signals(2000) == (11, 50, 5)
+    assert [call.args[0] for call in pipe.llen.call_args_list] == list(operations_monitor.QUEUE_KEYS)
+    buckets = [int(key.rsplit(":", 1)[1]) for key in pipe.mget.call_args.args[0]]
+    assert buckets == list(range(200, 188, -1))
+
+
+def test_monitor_alerts_and_recovery_are_based_on_fresh_signals(tmp_path, monkeypatch):
+    now = 2_000_000
+    marker = tmp_path / "status"
+    monkeypatch.setenv("BACKUP_STATUS_FILE", str(marker))
+    signals = (20, 90, 3)
+    monkeypatch.setattr(operations_monitor, "_redis_signals", lambda _: signals)
+    marker.write_text(f"failed {now} {now - 30 * 3600}\n")
+
+    def states(oldest=0):
+        return {c.key: c.status for c in operations_monitor.snapshot(oldest, now=now).checks}
+
+    assert states() == {"queue": "critical", "backup": "critical", "uploads": "warning"}
+    signals = (20, 1, 0)
+    marker.write_text(f"failed {now} {now - 100}\n")
+    assert states() == {"queue": "warning", "backup": "warning", "uploads": "ok"}
+    signals = (0, 1, 0)
+    marker.write_text(f"ok {now} {now}\n")
+    assert states(300)["queue"] == "warning"
+    assert states() == dict.fromkeys(("queue", "backup", "uploads"), "ok")
+    signals = (None, None, None)
+    marker.write_text("invalid state")
+    assert states() == {"queue": "critical", "backup": "unknown", "uploads": "unknown"}
+
+
+def test_upload_alert_counts_server_errors_on_file_routes_only(env, monkeypatch):
+    from app.services import organization_service
+
+    events = []
+    monkeypatch.setattr(operations_monitor, "mark_upload_failure", lambda: events.append(1))
+    file = {"file": ("test.png", b"test", "image/png")}
+    assert env.client.post("/organization/logo", files=file, headers=_auth(env.admin)).status_code == 400
+    assert not events
+
+    def unavailable(*args):
+        raise HTTPException(503)
+
+    monkeypatch.setattr(organization_service, "set_logo", unavailable)
+    assert env.client.post("/organization/logo", files=file, headers=_auth(env.admin)).status_code == 503
+    assert env.client.post("/organization/logo", files=file).status_code == 401
+    assert events == [1]
 
 
 def test_query_count_is_measured_per_request():

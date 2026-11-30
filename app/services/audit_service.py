@@ -28,6 +28,7 @@ CATEGORIES = {
 ACTION_CATEGORY = {
     "auth.login": "auth", "auth.login_failed": "auth", "auth.locked": "auth", "auth.password_changed": "auth",
     "auth.reset_requested": "auth", "auth.password_reset": "auth",
+    "auth.passkey_added": "auth", "auth.passkey_removed": "auth",
     "user.create": "users", "user.update": "users", "user.deactivate": "users", "user.activate": "users",
     "user.reset_password": "users", "user.unlock": "users", "user.delete": "users",
     "org.profile": "settings", "org.logo": "settings", "org.brand": "settings", "commission.plan": "settings",
@@ -37,6 +38,7 @@ ACTION_CATEGORY = {
     "report.generate": "reports",
     "inventory.policy": "settings", "inventory.rop": "catalog", "inventory.rop_auto": "catalog",
     "driver.invite": "drivers", "driver.approve": "drivers", "driver.reject": "drivers", "driver.document_view": "drivers",
+    "driver.document_expired": "drivers",
     "catalog.delete": "catalog", "catalog.uoms": "catalog", "catalog.suppliers": "catalog", "order.delete": "orders",
     "partner.create": "partners", "partner.update": "partners", "partner.archive": "partners",
     "partner.activate": "partners", "partner.delete": "partners",

@@ -1,8 +1,11 @@
 """سخت‌سازی HTTP و ورود: هدرهای امنیتی، no-store، پاسخ یکسان برای نام کاربری ناموجود، شمارش اتمی و سقف IP، و ۴۰۳ نقش‌های کم‌دسترسی."""
+import base64
+import hashlib
 from datetime import timedelta
 
 import pytest
 
+from app.core.http_security import build_csp
 from app.core.rate_limit import login_failure_limiter
 from app.core.security import bcrypt_context, create_access_token
 from app.core.tenancy import set_tenant
@@ -43,9 +46,41 @@ def test_security_headers_on_every_response(env):
     assert res.headers["x-content-type-options"] == "nosniff"
     assert res.headers["x-frame-options"] == "DENY"
     assert res.headers["referrer-policy"] == "strict-origin-when-cross-origin"
-    assert "camera=(self)" in res.headers["permissions-policy"]
-    csp = res.headers["content-security-policy-report-only"]
-    assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp and "unsafe-eval" not in csp
+    permissions = res.headers["permissions-policy"]
+    assert "camera=(self)" in permissions and "microphone=(self)" in permissions
+    assert "content-security-policy-report-only" not in res.headers
+    directives = dict(directive.split(maxsplit=1) for directive in res.headers["content-security-policy"].split("; "))
+    assert directives["default-src"] == "'self'"
+    assert directives["frame-ancestors"] == "'none'"
+    assert directives["script-src-attr"] == "'none'"
+    assert directives["media-src"] == "'self' blob:"
+    assert "'unsafe-inline'" not in directives["script-src"]
+    assert "'unsafe-eval'" not in directives["script-src"]
+
+
+def test_csp_hashes_the_inline_theme_script_in_the_served_index(tmp_path):
+    theme_script = "\n  document.documentElement.dataset.theme = 'dark';\n"
+    index = tmp_path / "index.html"
+    index.write_text(f'<script>{theme_script}</script><script src="/assets/main.js"></script>', encoding="utf-8")
+    digest = base64.b64encode(hashlib.sha256(theme_script.encode()).digest()).decode()
+
+    csp = build_csp(index)
+    script_src = next(directive for directive in csp.split("; ") if directive.startswith("script-src "))
+    assert script_src == f"script-src 'self' 'sha256-{digest}'"
+
+
+@pytest.mark.parametrize("path", ["/docs", "/docs/oauth2-redirect", "/redoc"])
+def test_only_development_docs_get_the_reporting_policy(api_env, path):
+    client, _ = api_env
+    response = client.get(path)
+    if client.app.docs_url:
+        assert response.status_code == 200
+        assert "content-security-policy-report-only" in response.headers
+        assert "content-security-policy" not in response.headers
+    else:
+        assert response.status_code == 404
+        assert "content-security-policy" in response.headers
+        assert "content-security-policy-report-only" not in response.headers
 
 
 def test_auth_responses_are_never_cached(env):

@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core import storage
 from app.core.iran import latin_digits
-from app.core.tenancy import SKIP_TENANT_FILTER, set_tenant
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_tenant
 from app.models import Customer, Order, Organization, Ticket, TicketMessage, User, Vehicle
 from app.services import notification_service
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
@@ -54,8 +54,9 @@ def _new_code(db: Session) -> str:
     alphabet = string.ascii_uppercase + string.digits
     while True:
         code = "TK-" + "".join(secrets.choice(alphabet) for _ in range(7))
-        if not db.query(Ticket.id).filter(Ticket.code == code).execution_options(**SKIP_TENANT_FILTER).first():
-            return code
+        with lookup_scope(db, "ticket_code", code):
+            if not db.query(Ticket.id).filter(Ticket.code == code).execution_options(**SKIP_TENANT_FILTER).first():
+                return code
 
 
 def _display_name(user: User | None) -> str | None:
@@ -294,9 +295,8 @@ def open_dispute(db: Session, user: User, order: Order, note: str | None) -> Tic
 
 def create_customer_ticket(db: Session, tracking_code: str, phone_last4: str, *, category: str, body: str,
                            attachment: bytes | None = None) -> dict:
-    from app.services.tracking_service import verify_phone    # جلوگیری از import چرخه‌ای
-    code = latin_digits(tracking_code.strip()).upper()
-    order = db.query(Order).filter(Order.tracking_code == code).execution_options(**SKIP_TENANT_FILTER).first()
+    from app.services.tracking_service import order_by_tracking, verify_phone
+    order = order_by_tracking(db, tracking_code)
     if order is None:
         raise NotFoundError("سفارشی با این کد پیگیری یافت نشد.")
     set_tenant(db, order.organization_id)
@@ -478,7 +478,8 @@ def attachment(db: Session, user: User, ticket_id: int, message_id: int):
 # مشتری با لینک محرمانه
 # ---------------------------------------------------------------------------
 def _by_token(db: Session, token: str) -> Ticket:
-    ticket = db.query(Ticket).filter(Ticket.access_token == token).execution_options(**SKIP_TENANT_FILTER).first()
+    with lookup_scope(db, "ticket_token", token):
+        ticket = db.query(Ticket).filter(Ticket.access_token == token).execution_options(**SKIP_TENANT_FILTER).first()
     if ticket is None:
         raise NotFoundError("درخواستی با این لینک یافت نشد.")
     set_tenant(db, ticket.organization_id)

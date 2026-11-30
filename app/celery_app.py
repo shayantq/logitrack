@@ -69,6 +69,11 @@ celery_app.conf.beat_schedule = {
         "task": "tasks.publish_messages",
         "schedule": 15.0,  # پیام‌های بیرونی ثبت‌شده در outbound_messages
     },
+    "monitor-queue": {
+        "task": "tasks.monitor_queue",
+        "schedule": 30.0,
+        "options": {"expires": 30},
+    },
     "reconcile-stock-hourly": {
         "task": "tasks.reconcile_stock",
         "schedule": crontab(minute=40),
@@ -76,6 +81,10 @@ celery_app.conf.beat_schedule = {
     "purge-operations-records-daily": {
         "task": "tasks.purge_operations_records",
         "schedule": crontab(hour=21, minute=30),
+    },
+    "purge-driver-identity-documents-hourly": {
+        "task": "tasks.purge_driver_identity_documents",
+        "schedule": crontab(minute=50),
     },
     "erase-deprovisioned-daily": {
         "task": "tasks.erase_deprovisioned",

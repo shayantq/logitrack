@@ -1,9 +1,11 @@
 /** ثبت‌نام راننده با لینک دعوت سازمان (/join/:code) — پس از ساخت حساب، مستقیم وارد فرم مدارک می‌شود */
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Building2, IdCard, ShieldCheck, Truck, UserPlus } from "lucide-react";
-import { api, errorMessage, tokenStore, unwrap } from "@/api/client";
+import { api, ApiError, errorMessage, unwrap } from "@/api/client";
+import { useAuth } from "@/auth/AuthContext";
+import { sessionRequest, tokenStore } from "@/auth/session";
 import { BRAND } from "@/brand";
 import { latinDigits } from "@/lib/format";
 import { Logo, ThemeToggle } from "@/ui/brand";
@@ -13,7 +15,7 @@ import { FORMAT_HINTS } from "@/lib/validation";
 export default function JoinPage() {
   const { code = "" } = useParams();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
+  const { establishSession } = useAuth();
   const [form, setForm] = useState({ full_name: "", mobile: "", username: "", password: "", email: "" });
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm(f => ({ ...f, [k]: e.target.value }));
 
@@ -24,14 +26,22 @@ export default function JoinPage() {
     retry: false,
   });
   const signup = useMutation({
-    mutationFn: () => unwrap(api.POST("/driver-signup/{code}", {
-      params: { path: { code } },
-      body: { ...form, mobile: latinDigits(form.mobile), email: form.email || null },
-    })),
-    onSuccess: ({ access_token }) => {
-      tokenStore.set(access_token);
-      queryClient.clear();
-      navigate("/app/onboarding", { replace: true });
+    mutationFn: () => {
+      const attempt = tokenStore.revision();
+      return sessionRequest(async () => {
+        const response = await fetch(`/driver-signup/${encodeURIComponent(code)}`, {
+          method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...form, mobile: latinDigits(form.mobile), email: form.email || null }),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok || typeof body.access_token !== "string") throw new ApiError(errorMessage(body), response.status);
+        if (attempt !== tokenStore.revision()) return false;
+        establishSession(body.access_token);
+        return true;
+      });
+    },
+    onSuccess: signedIn => {
+      if (signedIn) navigate("/app/onboarding", { replace: true });
     },
   });
 

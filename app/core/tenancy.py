@@ -13,11 +13,11 @@
    را می‌گیرد. اگر سازمان جاری هم نباشد خطا داده می‌شود (به‌جز کاربرانی که
    عمداً بدون سازمان‌اند، یعنی کارکنان پلتفرم).
 
-Session بدون سازمان جاری (کارکنان پلتفرم، تسک‌های سیستمی Celery،
-اسکریپت‌ها) فیلتری ندارد و همه سازمان‌ها را می‌بیند.
+در PostgreSQL نقش برنامه بدون محدوده به ردیف‌های سازمانی دسترسی ندارد.
+کارهای چندسازمانی مجاز محدودهٔ سیستمی را صریح تنظیم می‌کنند.
 
-برای کوئری‌هایی که عمداً باید بین همه سازمان‌ها باشند (مثل بررسی یکتا
-بودن نام کاربری) از execution option `SKIP_TENANT_FILTER` استفاده کنید.
+`SKIP_TENANT_FILTER` فقط روی فیلتر ORM اثر دارد. جست‌وجوی شناسایی و
+پیگیری عمومی در PostgreSQL با کلید دقیق همان جست‌وجو انجام می‌شود.
 
 ۳. ارجاع: رکوردی که به رکورد سازمان دیگری اشاره کند (مثلاً سفارش سازمان A با
    انبار سازمان B) ذخیره نمی‌شود — حتی اگر سرویس شناسه را بدون بررسی از کاربر
@@ -25,13 +25,26 @@ Session بدون سازمان جاری (کارکنان پلتفرم، تسک‌�
    جداسازی در لایه داده تضمین می‌شود.
 """
 from collections import defaultdict
+from contextlib import contextmanager
 
-from sqlalchemy import Column, ForeignKey, Integer, event, inspect as sa_inspect, select
+from sqlalchemy import Column, ForeignKey, Integer, event, inspect as sa_inspect, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, declared_attr, with_loader_criteria
 from sqlalchemy.orm.util import identity_key
 
 TENANT_KEY = "organization_id"
 SKIP_TENANT_FILTER = {"skip_tenant_filter": True}
+_PRINCIPAL_KEY = "rls_principal_id"
+_SYSTEM_KEY = "rls_system"
+_LOOKUP_KEY = "rls_lookup"
+_SET_SCOPE = text("""
+    SELECT set_config('pasineh.organization_id', :organization_id, true),
+           set_config('pasineh.principal_id', :principal_id, true),
+           set_config('pasineh.system_scope', :system, true),
+           set_config('pasineh.lookup_kind', :kind, true),
+           set_config('pasineh.lookup_value', :value, true),
+           set_config('pasineh.lookup_alternate', :alternate, true)
+""")
 
 
 class TenantScoped:
@@ -58,12 +71,80 @@ class TenantIsolationError(RuntimeError):
     """ارجاع یک رکورد به رکوردی از سازمان دیگر."""
 
 
-def set_tenant(db: Session, organization_id: int | None) -> None:
-    """سازمان جاری این Session را تنظیم می‌کند (None یعنی بدون فیلتر)."""
+def _apply_scope(db: Session, connection) -> None:
+    if connection.dialect.name != "postgresql":
+        return
+    kind, value, alternate = db.info.get(_LOOKUP_KEY, ("", "", ""))
+    connection.execute(_SET_SCOPE, {
+        "organization_id": str(db.info.get(TENANT_KEY) or ""),
+        "principal_id": str(db.info.get(_PRINCIPAL_KEY) or ""),
+        "system": "on" if db.info.get(_SYSTEM_KEY) else "",
+        "kind": kind, "value": value, "alternate": alternate,
+    })
+
+
+@event.listens_for(Session, "after_begin")
+def _start_scope(db: Session, transaction, connection) -> None:
+    _apply_scope(db, connection)
+
+
+def _sync_scope(db: Session) -> None:
+    if db.in_transaction() and db.is_active and db.get_bind().dialect.name == "postgresql":
+        _apply_scope(db, db.connection())
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _restore_savepoint_scope(db: Session, transaction) -> None:
+    if transaction.nested:
+        _sync_scope(db)
+
+
+def _set_scope(db: Session, organization_id: int | None, principal_id: int | None, system: bool) -> None:
     if organization_id is None:
         db.info.pop(TENANT_KEY, None)
     else:
         db.info[TENANT_KEY] = organization_id
+    db.info[_PRINCIPAL_KEY] = principal_id
+    db.info[_SYSTEM_KEY] = system
+    _sync_scope(db)
+
+
+def set_tenant(db: Session, organization_id: int | None) -> None:
+    """دسترسی به یک سازمان را تنظیم می‌کند. None محدوده را می‌بندد."""
+    _set_scope(db, organization_id, None, False)
+
+
+def set_principal(db: Session, user_id: int, organization_id: int | None = None) -> None:
+    """اکانت، نشست‌ها و در صورت تعیین، سازمان همان کاربر را در دسترس می‌گذارد."""
+    _set_scope(db, organization_id, user_id, False)
+
+
+def set_system_scope(db: Session) -> None:
+    """فقط برای کارکنان تأییدشدهٔ پلتفرم و کارهای سیستمی چندسازمانی."""
+    _set_scope(db, None, None, True)
+
+
+@contextmanager
+def lookup_scope(db: Session, kind: str, value: str | int | None, alternate: str | None = None):
+    """برای مدت اجرای کوئری، فقط ردیف مطابق کلید جست‌وجو را قابل خواندن می‌کند."""
+    previous = db.info.get(_LOOKUP_KEY)
+    db.info[_LOOKUP_KEY] = (kind, "" if value is None else str(value), alternate or "")
+    failed = False
+    try:
+        _sync_scope(db)
+        # A lookup must not flush another operation under this temporary scope.
+        with db.no_autoflush:
+            yield
+    except DBAPIError:
+        failed = True
+        raise
+    finally:
+        if previous is None:
+            db.info.pop(_LOOKUP_KEY, None)
+        else:
+            db.info[_LOOKUP_KEY] = previous
+        if not failed:
+            _sync_scope(db)
 
 
 def current_tenant(db: Session) -> int | None:
@@ -170,6 +251,14 @@ def _guard_cross_tenant_references(session, flush_context, instances):
                 execution_options={"skip_tenant_filter": True},
             ).all()
             for target_id, organization_id in rows:
-                for obj, key in unresolved[target_id]:
+                owners = unresolved.pop(target_id)
+                for obj, key in owners:
                     if organization_id is not None and organization_id != obj.organization_id:
                         raise _isolation_error(obj, key)
+            if unresolved and current_tenant(session) is not None and session.get_bind().dialect.name == "postgresql":
+                pending = {sa_inspect(obj).dict.get("id"): obj.organization_id
+                           for obj in session.new if isinstance(obj, target)}
+                for target_id, owners in unresolved.items():
+                    for obj, key in owners:
+                        if target_id not in pending or pending[target_id] not in (None, obj.organization_id):
+                            raise _isolation_error(obj, key)

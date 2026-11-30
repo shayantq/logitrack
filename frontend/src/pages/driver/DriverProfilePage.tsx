@@ -87,7 +87,7 @@ export default function DriverProfilePage() {
             </div>
           </Card>
           <Card>
-            <CardHeader title="مدارک" subtitle="مدارک تأییدشده — برای دیدن، روی هر کدام بزنید." />
+            <CardHeader title="مدارک" subtitle="برای مشاهدهٔ هر مدرک روی تصویر آن بزنید." />
             <div className="grid gap-3 p-5">
               {p.documents.length === 0 && <p className="text-sm text-muted">مدرکی ثبت نشده است.</p>}
               {p.documents.map(d => (

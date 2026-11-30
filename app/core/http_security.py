@@ -3,7 +3,7 @@
 
 - هدرهای امنیتی روی همه پاسخ‌ها: جلوگیری از حدس نوع فایل، قاب‌گرفتن سایت در سایت دیگر و ارجاع کامل آدرس
 - Cache-Control: no-store روی ورود، بازیابی رمز و پاسخ‌های لینک‌های توکن‌دار (هیچ کشی نگهشان ندارد)
-- سیاست CSP فقط در حالت گزارش (Report-Only): چیزی را مسدود نمی‌کند، فقط تخطی‌ها در کنسول مرورگر دیده می‌شوند
+- CSP اجرایی در برنامه؛ صفحات تعاملی مستندات API در محیط توسعه سیاست را در حالت گزارش دریافت می‌کنند
 - لاگ دسترسی uvicorn: توکن لینک‌های مخفی (دمو، پشتیبانی، دعوت راننده، نظرسنجی) در لاگ سرور نمی‌آید
 """
 import base64
@@ -13,11 +13,16 @@ import re
 from pathlib import Path
 
 # رمزها، کدها و توکن لینک‌ها نباید در هیچ کشی بمانند
-NO_STORE_PREFIXES = ("/auth", "/demo", "/public/tickets", "/driver-signup", "/users/me/password")
+NO_STORE_PREFIXES = (
+    "/auth", "/demo", "/public/tickets", "/users/me/password",
+    "/driver-signup", "/driver-onboarding", "/driver/profile", "/driver/requests", "/drivers", "/driver-requests",
+    "/internal/metrics", "/platform/operations",
+)
 
 # دوربین برای عکس مدارک و اسکن بارکد، میکروفون برای ویدیوی احراز هویت، موقعیت برای راننده
 PERMISSIONS_POLICY = "camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), interest-cohort=()"
 
+DEVELOPMENT_DOCS_PATHS = frozenset(("/docs", "/docs/oauth2-redirect", "/redoc"))
 _SCRIPT = re.compile(r"<script>(.*?)</script>", re.S)
 
 
@@ -30,7 +35,8 @@ def build_csp(index_html: Path) -> str:
             hashes.append(f"'sha256-{digest}'")
     return "; ".join([
         "default-src 'self'",
-        "script-src 'self' " + " ".join(hashes),
+        " ".join(["script-src 'self'", *hashes]),
+        "script-src-attr 'none'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self' data:",
@@ -45,14 +51,15 @@ def build_csp(index_html: Path) -> str:
 
 
 class SecurityHeadersMiddleware:
-    def __init__(self, app, csp: str):
+    def __init__(self, app, csp: str, *, development_docs: bool = False):
         self.app = app
+        self.csp = csp.encode()
+        self.development_docs = development_docs
         self.static = [
             (b"x-content-type-options", b"nosniff"),
             (b"referrer-policy", b"strict-origin-when-cross-origin"),
             (b"x-frame-options", b"DENY"),
             (b"permissions-policy", PERMISSIONS_POLICY.encode()),
-            (b"content-security-policy-report-only", csp.encode()),
         ]
 
     async def __call__(self, scope, receive, send):
@@ -60,12 +67,18 @@ class SecurityHeadersMiddleware:
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
         no_store = path.startswith(NO_STORE_PREFIXES)
+        csp_header = (
+            b"content-security-policy-report-only"
+            if self.development_docs and path in DEVELOPMENT_DOCS_PATHS
+            else b"content-security-policy"
+        )
 
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = [(k, v) for k, v in message.get("headers", [])
                            if not (no_store and k.lower() == b"cache-control")]
                 headers += self.static
+                headers.append((csp_header, self.csp))
                 if no_store:
                     headers.append((b"cache-control", b"no-store"))
                 message["headers"] = headers

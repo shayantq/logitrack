@@ -44,7 +44,26 @@ def test_runtime_role_has_row_access_only(runtime_engine):
             for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 assert conn.execute(text("SELECT has_table_privilege(current_user, :t, :p)"),
                                     {"t": table, "p": privilege}).scalar(), (table, privilege)
+            assert not conn.execute(text("SELECT has_table_privilege(current_user, :t, 'TRUNCATE')"), {"t": table}).scalar()
+        assert conn.execute(text("SELECT has_sequence_privilege(current_user, 'orders_id_seq', 'USAGE')")).scalar()
+        assert not conn.execute(text("SELECT has_sequence_privilege(current_user, 'orders_id_seq', 'UPDATE')")).scalar()
         conn.execute(text("SELECT count(*) FROM organizations")).scalar()
+
+
+def test_only_migration_owner_can_change_revision_history(runtime_engine):
+    admin = create_engine(_psycopg(TEST_DATABASE_URL))
+    try:
+        with admin.begin() as conn:
+            conn.execute(text("CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)"))
+        db_roles.grant(TEST_DATABASE_URL, ROLE)
+        with runtime_engine.connect() as conn:
+            assert not conn.execute(text("SELECT has_table_privilege(current_user, 'alembic_version', 'UPDATE')")).scalar()
+        with admin.begin() as conn:
+            conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('test_revision')"))
+    finally:
+        with admin.begin() as conn:
+            conn.execute(text("DROP TABLE IF EXISTS alembic_version"))
+        admin.dispose()
 
 
 @pytest.mark.parametrize("statement", [

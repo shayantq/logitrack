@@ -1,0 +1,36 @@
+# روی docker-compose.yml سوار می‌شود. آماده‌سازی اولیه در docs/security.md آمده است.
+x-runtime-db: &runtime-db
+  DATABASE_URL: postgresql://${APP_DB_USER:-pasineh_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}@db:5432/logitrack
+  DEMO_DATABASE_URL: postgresql://${APP_DB_USER:-pasineh_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}@db:5432/pasineh_demo
+  MIGRATION_DATABASE_URL: ""
+  TEST_DATABASE_URL: ""
+
+services:
+  db_migrate:
+    build: .
+    image: ${PASINEH_IMAGE:-pasineh-app:local}
+    command: ["python", "-m", "app.db_roles", "migrate"]
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://${MIGRATION_DB_USER:-pasineh_migrator}:${MIGRATION_DB_PASSWORD:?MIGRATION_DB_PASSWORD is required}@db:5432/logitrack
+      APP_DB_USER: ${APP_DB_USER:-pasineh_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD is required}
+      TOTP_ENCRYPTION_KEY: ${TOTP_ENCRYPTION_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *runtime-db
+    depends_on:
+      db_migrate:
+        condition: service_completed_successfully
+
+  celery_worker:
+    environment:
+      <<: *runtime-db
+      # بازسازی دیتابیس دمو یک عملیات مجزا است و در worker عادی اجرا نمی‌شود.
+      DEMO_ACCESS_TOKEN: ""
+
+  celery_beat:
+    environment: *runtime-db

@@ -5,7 +5,7 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from app.core.security import SECRET_KEY, ALGORITHM
-from app.core.tenancy import set_tenant
+from app.core.tenancy import lookup_scope, set_principal, set_system_scope
 from app.services.event_bus import set_actor
 from app.core import request_context, role_access
 from app.database import get_db
@@ -48,7 +48,8 @@ def get_current_user(
     except JWTError:
         raise credentials_exception
 
-    user = db.query(User).filter(User.username == username).first()
+    with lookup_scope(db, "username", username):
+        user = db.query(User).filter(User.username == username).first()
     if user is None:
         raise credentials_exception
     # رمز بازنشانی/عوض شده یا حساب غیرفعال شده ← توکن‌های قبلی دیگر معتبر نیستند
@@ -58,6 +59,15 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="حساب کاربری شما غیرفعال شده است؛ با ادمین سازمان تماس بگیرید.",
                             headers={"WWW-Authenticate": "Bearer"})
 
+    set_principal(db, user.id, user.organization_id)
+    family = payload.get("sid")
+    if family is not None:
+        from app.services.session_service import family_remember_setting
+        remember = family_remember_setting(db, user, family) if isinstance(family, str) else None
+        if remember is None:
+            raise credentials_exception
+        request.state.session_remember = remember
+        request.state.session_family = family
     if user.organization_id is not None:
         if user.organization is None or not user.organization.is_active:
             raise HTTPException(
@@ -68,9 +78,6 @@ def get_current_user(
         if platform_service.blocked_by_suspension(user.organization, request.method, request.url.path):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                                 detail="حساب سازمان شما تعلیق است؛ کار تازه ثبت نمی‌شود ولی سفرها و برگشت‌های در جریان را می‌توانید تمام کنید.")
-        set_tenant(db, user.organization_id)
-    else:
-        set_tenant(db, None)
     set_actor(db, user)
     if not role_access.allows(getattr(user.role, "value", user.role), request.method, request.url.path):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="این بخش برای نقش شما باز نیست.")
@@ -81,9 +88,13 @@ def get_current_user(
     if user.must_change_password and (request.method, request.url.path.rstrip("/")) not in TEMP_PASSWORD_PATHS:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ابتدا رمز موقت را عوض کنید.")
     from app.services.user_service import mfa_required
-    if mfa_required(user) and user.totp_enabled_at is None and not request.url.path.rstrip("/").startswith(MFA_SETUP_PATHS):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
-                            detail="برای ادامه، ابتدا ورود دومرحله‌ای را از صفحه «ورود دومرحله‌ای» فعال کنید.")
+    setup_required = mfa_required(user) and user.totp_enabled_at is None
+    if setup_required:
+        if not request.url.path.rstrip("/").startswith(MFA_SETUP_PATHS):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="برای ادامه، ابتدا ورود دومرحله‌ای را از صفحه «ورود دومرحله‌ای» فعال کنید.")
+    elif user.role in PLATFORM_ROLES and not user.must_change_password:
+        set_system_scope(db)
     return user
 
 

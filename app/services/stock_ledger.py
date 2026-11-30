@@ -35,7 +35,7 @@ from sqlalchemy import event, func, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.tenancy import SKIP_TENANT_FILTER
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope
 from app.core.wms import AVAILABLE, DOCUMENT_TYPES, MOVEMENT_DOCUMENT_TYPE
 from app.models import (
     DomainEvent, Inventory, Location, Product, StockBalance, StockDocument, StockMovement, StockMovementLine,
@@ -125,8 +125,9 @@ def new_code(db: Session, model, prefix: str) -> str:
     """کد تصادفی یکتا در کل پلتفرم (نه فقط سازمان جاری) — برای اسناد، رسیدها، بازرسی‌ها و وظایف."""
     while True:
         code = f"{prefix}-" + "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
-        if not db.query(model.id).filter(model.code == code).execution_options(**SKIP_TENANT_FILTER).first():
-            return code
+        with lookup_scope(db, f"{model.__tablename__}_code", code):
+            if not db.query(model.id).filter(model.code == code).execution_options(**SKIP_TENANT_FILTER).first():
+                return code
 
 
 def new_document(db: Session, doc_type: str, *, organization_id: int, user: User | None = None,

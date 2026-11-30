@@ -6,7 +6,7 @@
   خانواده نشست باطل می‌شود؛ مگر در چند ثانیه اول (دو زبانه هم‌زمان تمدید کرده‌اند) که فقط توکن دسترسی تازه می‌گیرد.
 - «مرا به خاطر بسپار»: کوکی ماندگار ۳۰ روزه (با سقف بیکاری ۷ روز)؛ بدون آن، کوکی با بستن مرورگر پاک می‌شود
   و نشست حداکثر ۱۲ ساعت (و ۲ ساعت بیکاری) اعتبار دارد. کارکنان پلتفرم هیچ‌وقت ماندگار نمی‌شوند.
-- تغییر رمز، بازنشانی، غیرفعال‌سازی (token_version) و غیرفعال شدن سازمان همه نشست‌ها را بی‌اثر می‌کند.
+- تغییر رمز، بازنشانی، غیرفعال‌سازی، فعال‌سازی MFA اجباری و غیرفعال شدن سازمان همه نشست‌های قبلی را بی‌اثر می‌کند.
 """
 import hashlib
 import secrets
@@ -14,11 +14,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Request, Response
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core import request_context
-from app.core.tenancy import SKIP_TENANT_FILTER
+from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token, is_production
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_principal
 from app.models import AuthSession, User
 
 COOKIE_NAME = "pasineh_refresh"
@@ -38,6 +39,8 @@ class SessionInvalid(Exception):
 @dataclass
 class Issued:
     user: User
+    token_version: int        # نسخه‌ای که اعتبارسنجی شد، حتی اگر commit مدل را از نو بخواند
+    family: str
     token: str | None          # None یعنی کوکی فعلی مرورگر معتبر است و عوض نمی‌شود
     remember: bool
     expires_at: datetime
@@ -55,65 +58,89 @@ def _role(user: User) -> str:
     return getattr(user.role, "value", user.role)
 
 
-def _new_row(db: Session, user: User, family: str, remember: bool, expires_at: datetime) -> tuple[AuthSession, str]:
+def _new_row(db: Session, user: User, token_version: int, family: str, remember: bool, expires_at: datetime) -> str:
     token = secrets.token_urlsafe(32)
     now = _now()
     row = AuthSession(user_id=user.id, family=family, token_hash=_hash(token), remember=remember,
-                      token_version=user.token_version or 0, created_at=now, last_used_at=now, expires_at=expires_at,
+                      token_version=token_version, created_at=now, last_used_at=now, expires_at=expires_at,
                       ip=request_context.client_ip.get(), user_agent=request_context.user_agent.get())
     db.add(row)
-    return row, token
+    return token
 
 
-def start(db: Session, user: User, remember: bool) -> Issued:
+def start(db: Session, user: User, remember: bool, token_version: int) -> Issued:
     remember = remember and _role(user) not in PLATFORM_ROLES
     expires = _now() + (timedelta(days=REMEMBER_DAYS) if remember else timedelta(hours=SESSION_HOURS))
-    _, token = _new_row(db, user, secrets.token_hex(16), remember, expires)
+    family = secrets.token_hex(16)
+    token = _new_row(db, user, token_version, family, remember, expires)
     db.commit()
-    return Issued(user, token, remember, expires)
+    return Issued(user, token_version, family, token, remember, expires)
+
+
+def access_payload(issued: Issued) -> dict:
+    token = create_access_token(issued.user.username, issued.user.id, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+                                issued.token_version, session_family=issued.family)
+    return {"access_token": token, "token_type": "bearer", "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60}
+
+
+def _lock_family(db: Session, family: str) -> None:
+    # چرخش و خروج روی یک ردیف ثابت قفل می‌شوند تا خروج، نشست تازه‌ای را که هم‌زمان ساخته شد جا نگذارد.
+    db.execute(select(AuthSession.id).where(AuthSession.family == family).order_by(AuthSession.id).limit(1).with_for_update())
 
 
 def _revoke_family(db: Session, family: str) -> None:
+    _lock_family(db, family)
     db.execute(update(AuthSession).where(AuthSession.family == family, AuthSession.revoked_at.is_(None))
                .values(revoked_at=_now()))
     db.commit()
 
 
+def _public_token_session(db: Session, token: str) -> AuthSession | None:
+    token_hash = _hash(token)
+    with lookup_scope(db, "session_token", token_hash):
+        return db.query(AuthSession).filter(AuthSession.token_hash == token_hash).first()
+
+
 def refresh(db: Session, token: str | None) -> Issued:
     if not token:
         raise SessionInvalid()
-    row = db.query(AuthSession).filter(AuthSession.token_hash == _hash(token)).first()
-    now = _now()
-    if row is None or row.revoked_at is not None:
+    row = _public_token_session(db, token)
+    if row is None:
         raise SessionInvalid()
-    user = db.query(User).filter(User.id == row.user_id).execution_options(**SKIP_TENANT_FILTER).first()
-    idle = REMEMBER_IDLE if row.remember else SESSION_IDLE
-    if (user is None or user.is_active is False or (user.token_version or 0) != row.token_version
+    family, user_id = row.family, row.user_id
+    set_principal(db, user_id)
+    _lock_family(db, family)
+    db.refresh(row)
+    if row.revoked_at is not None:
+        raise SessionInvalid()
+    now = _now()
+    token_version, remember, expires_at = row.token_version, row.remember, row.expires_at
+    user = db.query(User).filter(User.id == user_id).execution_options(**SKIP_TENANT_FILTER).first()
+    if user is not None:
+        set_principal(db, user.id, user.organization_id)
+    idle = REMEMBER_IDLE if remember else SESSION_IDLE
+    if (user is None or user.is_active is False or user.token_version != token_version
             or (user.organization_id is not None and (user.organization is None or not user.organization.is_active))
-            or row.expires_at <= now or row.last_used_at + idle <= now):
-        _revoke_family(db, row.family)
+            or expires_at <= now or row.last_used_at + idle <= now):
+        _revoke_family(db, family)
         raise SessionInvalid()
     if row.replaced_at is not None:
         if now - row.replaced_at <= REUSE_GRACE:
-            return Issued(user, None, row.remember, row.expires_at)     # زبانه دیگر همین الان تمدید کرده است
-        _revoke_family(db, row.family)                                    # توکن قدیمی دوباره آمده ← سرقت
+            return Issued(user, token_version, family, None, remember, expires_at)  # زبانه دیگر همین الان تمدید کرده است
+        _revoke_family(db, family)
         raise SessionInvalid()
-    # چرخش اتمی: از دو درخواست هم‌زمان با یک توکن فقط یکی جانشین می‌سازد
-    claimed = db.execute(update(AuthSession).where(AuthSession.id == row.id, AuthSession.replaced_at.is_(None))
-                         .values(replaced_at=now, last_used_at=now)).rowcount
-    if claimed != 1:
-        db.rollback()
-        return Issued(user, None, row.remember, row.expires_at)
-    _, new_token = _new_row(db, user, row.family, row.remember, row.expires_at)
+    row.replaced_at, row.last_used_at = now, now
+    new_token = _new_row(db, user, token_version, family, remember, expires_at)
     db.commit()
-    return Issued(user, new_token, row.remember, row.expires_at)
+    return Issued(user, token_version, family, new_token, remember, expires_at)
 
 
 def end(db: Session, token: str | None) -> None:
     if not token:
         return
-    row = db.query(AuthSession).filter(AuthSession.token_hash == _hash(token)).first()
+    row = _public_token_session(db, token)
     if row is not None:
+        set_principal(db, row.user_id)
         _revoke_family(db, row.family)
 
 
@@ -123,6 +150,13 @@ def active_for(db: Session, user: User) -> list[AuthSession]:
             .filter(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None), AuthSession.replaced_at.is_(None),
                     AuthSession.expires_at > now, AuthSession.token_version == (user.token_version or 0))
             .order_by(AuthSession.last_used_at.desc()).all())
+
+
+def family_remember_setting(db: Session, user: User, family: str) -> bool | None:
+    return db.query(AuthSession.remember).filter(
+        AuthSession.user_id == user.id, AuthSession.family == family, AuthSession.token_version == user.token_version,
+        AuthSession.revoked_at.is_(None), AuthSession.replaced_at.is_(None), AuthSession.expires_at > _now(),
+    ).limit(1).scalar()
 
 
 def revoke_for(db: Session, user: User, session_id: int) -> bool:
@@ -144,12 +178,17 @@ def set_cookie(request: Request, response: Response, issued: Issued) -> None:
     if issued.token is None:
         return
     max_age = int((issued.expires_at - _now()).total_seconds()) if issued.remember else None
-    response.set_cookie(COOKIE_NAME, issued.token, max_age=max_age, path=COOKIE_PATH, httponly=True,
-                        secure=request.url.scheme == "https", samesite="strict")
+    set_refresh_cookie(request, response, issued.token, max_age)
+
+
+def set_refresh_cookie(request: Request, response: Response, token: str, max_age: int | None = None) -> None:
+    response.set_cookie(COOKIE_NAME, token, max_age=max_age, path=COOKIE_PATH, httponly=True,
+                        secure=is_production() or request.url.scheme == "https", samesite="strict")
 
 
 def clear_cookie(request: Request, response: Response) -> None:
-    response.delete_cookie(COOKIE_NAME, path=COOKIE_PATH, httponly=True, secure=request.url.scheme == "https", samesite="strict")
+    response.delete_cookie(COOKIE_NAME, path=COOKIE_PATH, httponly=True,
+                           secure=is_production() or request.url.scheme == "https", samesite="strict")
 
 
 def current_family(db: Session, token: str | None) -> str | None:

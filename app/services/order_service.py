@@ -21,6 +21,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
+from app.core.tenancy import lookup_scope
 
 from app.models import (
     ACTIVE_ORDER_STATUSES, Customer, Inventory, Order, OrderCheckpoint, OrderItem, OrderStatusHistory, Organization, Product,
@@ -76,9 +77,9 @@ def _new_tracking_code(db: Session) -> str:
     while True:
         code = "LT-" + "".join(secrets.choice(_CODE_ALPHABET) for _ in range(8))
         # یکتایی در کل پلتفرم (نه فقط سازمان جاری)
-        exists = db.query(Order.id).filter(Order.tracking_code == code).execution_options(skip_tenant_filter=True).first()
-        if not exists:
-            return code
+        with lookup_scope(db, "order_tracking", code):
+            if not db.query(Order.id).filter(Order.tracking_code == code).execution_options(skip_tenant_filter=True).first():
+                return code
 
 
 def _add_history(db: Session, order: Order, from_status: str | None, to_status: str, user: User | None, note: str | None):

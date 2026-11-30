@@ -8,7 +8,7 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.security import bcrypt_context
-from app.core.tenancy import SKIP_TENANT_FILTER
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope
 from app.models import (
     Organization, User, RoleEnum, Warehouse, Product, Vehicle, Order, ACTIVE_ORDER_STATUSES,
 )
@@ -135,9 +135,10 @@ def update_profile(db: Session, organization_id: int, data: OrganizationProfileU
     org = _get_org(db, organization_id)
     changes = data.model_dump(exclude_unset=True)
     if "national_id" in changes and changes["national_id"]:
-        taken = db.query(Organization).filter(
-            Organization.national_id == changes["national_id"], Organization.id != org.id
-        ).first()
+        with lookup_scope(db, "organization_national_id", changes["national_id"]):
+            taken = db.query(Organization.id).filter(
+                Organization.national_id == changes["national_id"], Organization.id != org.id
+            ).first()
         if taken:
             raise ConflictError("سازمان دیگری با این شناسه ملی ثبت شده است.")
     for field, value in changes.items():

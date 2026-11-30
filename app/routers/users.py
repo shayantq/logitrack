@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date
 
 from typing import Annotated
 
@@ -6,7 +6,6 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Path, Query, Requ
 from starlette import status
 from app.database import db_dependency
 from app.dependencies import current_user_dependency, require_role, user_dependency
-from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token
 from app.models import RoleEnum
 from app.schemas.user import (
     ActivityItem, AuditLogPage, MeResponse, PasswordResetResponse, TokenResponse, TourStateIn, UpdateUserRequest,
@@ -56,12 +55,14 @@ def reset_tours(db: db_dependency, user: current_user_dependency):
 @router.put('/me/password', response_model=TokenResponse, summary="🔑 تغییر رمز عبور خودم (نشست‌های دیگر بسته می‌شوند؛ توکن تازه برمی‌گردد)")
 def change_my_password(data: UpdateUserRequest, db: db_dependency, user: current_user_dependency, request: Request,
                        response: Response, refresh_token: Annotated[str | None, Cookie(alias=session_service.COOKIE_NAME)] = None):
-    remember = session_service.remembered(db, refresh_token)
-    user = _call(user_service.change_own_password, db, user, data.old_password, data.new_password)
+    remember = getattr(request.state, "session_remember", None)
+    if remember is None:
+        remember = session_service.remembered(db, refresh_token)
+    token_version = _call(user_service.change_own_password, db, user, data.old_password, data.new_password)
     # نشست‌های قبلی (همه دستگاه‌ها) با token_version باطل شده‌اند؛ همین مرورگر نشست تازه می‌گیرد
-    session_service.set_cookie(request, response, session_service.start(db, user, remember))
-    token = create_access_token(user.username, user.id, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES), user.token_version)
-    return {"access_token": token, "token_type": "bearer"}
+    issued = session_service.start(db, user, remember, token_version)
+    session_service.set_cookie(request, response, issued)
+    return session_service.access_payload(issued)
 
 
 @router.get('/', status_code=status.HTTP_200_OK, response_model=list[UserResponse], summary="📋 دریافت لیست تمامی کاربران سیستم")

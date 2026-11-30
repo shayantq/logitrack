@@ -7,8 +7,8 @@ from datetime import datetime, time, timedelta, timezone
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
-from app.core.tenancy import SKIP_TENANT_FILTER, set_tenant
-from app.models import DriverRating, DriverShift, Order, Organization, User, Vehicle
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_tenant
+from app.models import DriverProfile, DriverRating, DriverShift, Order, Organization, User, Vehicle
 from app.services import commission_service, driver_service, notification_service
 from app.services.dispatch_service import local_to_utc, to_local
 from app.services.exceptions import ConflictError, ForbiddenError, GoneError, NotFoundError
@@ -104,15 +104,20 @@ def my_performance(db: Session, user: User) -> dict:
 
 
 def overview(db: Session, user: User, driver_id: int) -> dict:
-    """پروفایل کامل راننده برای ادمین/مدیر انبار: مدارک، خودروها، آمار، امتیاز، پورسانت، سفارش‌ها و شیفت."""
+    """آمار و مشخصات عملیاتی راننده، همراه با پروندهٔ احراز هویت برای ادمین سازمان."""
     _require_staff(user)
     driver = _driver(db, driver_id)
     data = _performance(db, driver, ratings_limit=30)
-    profile = driver_service.application_dict(db, driver)
-    profile["email"] = driver.email
-    # فیلد profile یک dict آزاد است؛ اشیای ORM مدارک باید پیش از خروجی به dict تبدیل شوند
-    profile["documents"] = [{"kind": d.kind, "content_type": d.content_type, "size_bytes": d.size_bytes,
-                             "uploaded_at": d.uploaded_at} for d in profile["documents"]]
+    if user.role == "org_admin":
+        profile = driver_service.application_dict(db, driver)
+        profile["email"] = driver.email
+        profile["documents"] = [{"kind": d.kind, "content_type": d.content_type, "size_bytes": d.size_bytes,
+                                 "uploaded_at": d.uploaded_at} for d in profile["documents"]]
+    else:
+        contact = db.query(DriverProfile.mobile, DriverProfile.city).filter(DriverProfile.user_id == driver.id).first()
+        profile = {field: getattr(driver, field) for field in ("username", "full_name", "driver_code", "driver_status")}
+        profile["mobile"] = (contact.mobile if contact else None) or driver.mobile
+        profile["city"] = (contact.city if contact else None) or driver.city
     data["profile"] = profile
     data["vehicles"] = [{"id": v.id, "license_plate": v.license_plate, "type": v.type, "model": v.model,
                          "capacity_kg": v.capacity_kg, "status": v.status, "city": v.city}
@@ -201,7 +206,8 @@ def rate_order(db: Session, user: User, order_id: int, score: int, comment: str 
 
 
 def _order_by_token(db: Session, token: str) -> Order:
-    order = db.query(Order).filter(Order.rating_token == token).execution_options(**SKIP_TENANT_FILTER).first()
+    with lookup_scope(db, "order_rating", token):
+        order = db.query(Order).filter(Order.rating_token == token).execution_options(**SKIP_TENANT_FILTER).first()
     if order is None or order.status != "delivered":
         raise NotFoundError("لینک نظرسنجی معتبر نیست.")
     return order

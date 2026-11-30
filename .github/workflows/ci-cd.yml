@@ -14,7 +14,7 @@
 # - security:  آسیب‌پذیری وابستگی‌ها (pip-audit، npm audit)، تحلیل ایستا (bandit)، راز در تاریخچه git (gitleaks)
 #              و آسیب‌پذیری image نهایی (Trivy) — یافته شدید ادغام و استقرار را متوقف می‌کند
 # - preflight: فقط push روی main — آیا Secrets سرور تنظیم شده‌اند؟
-# - deploy:    به‌روزرسانی سرور با SSH (پشتیبان ← دریافت کد ← build ← بررسی سلامت)
+# - deploy:    بیلد و اسکن ایمیج انتشار، ارسال digest به فرمان محدود SSH و بررسی سلامت
 # - report:    جدول نتیجه‌ی همه مراحل در Job Summary همین اجرا
 #
 # شکست هر مرحله مراحل بعدی را متوقف می‌کند (needs) — کد خراب هرگز به سرور نمی‌رسد.
@@ -292,7 +292,10 @@ jobs:
   preflight:
     name: Deploy preflight
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.PASINEH_DEPLOY_ENABLED == 'true' &&
+      !contains(github.event.head_commit.message, '[ci only]')
     outputs:
       server_ready: ${{ steps.check.outputs.server_ready }}
     steps:
@@ -300,12 +303,11 @@ jobs:
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           server_ready=false
-          if [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_USER" && -n "$DEPLOY_PATH" && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]]; then server_ready=true; fi
+          if [[ -n "$DEPLOY_HOST" && "$DEPLOY_USER" == pasineh-deploy && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]]; then server_ready=true; fi
           echo "server_ready=$server_ready" >> "$GITHUB_OUTPUT"
           [[ "$server_ready" == true ]] || echo "::notice::Secrets سرور (DEPLOY_*) تنظیم نشده‌اند — مرحله deploy رد می‌شود."
 
@@ -324,12 +326,36 @@ jobs:
     concurrency:
       group: deploy-production
       cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
     env:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
       DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build, scan and publish the release image
+        id: image
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="$repository:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" .
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7 image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$image"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          published=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F "${repository}@")
+          digest=${published#*@}
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published image: $published" >> "$GITHUB_STEP_SUMMARY"
+
       # کلید خصوصی فقط در حافظه همین Runner موقت؛ known_hosts از قبل ثبت‌شده (نه ssh-keyscan در لحظه)
       - name: Configure SSH
         env:
@@ -341,23 +367,14 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
 
-      # روی سرور: پشتیبان دیتابیس ← دریافت آخرین نسخه main ← build و اجرای دوباره (مایگریشن‌ها خودکار) ← بررسی سلامت
-      - name: Update the server
+      - name: Deploy the pinned image through the restricted key
+        env:
+          RELEASE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
-          ssh -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" "bash -s -- '$DEPLOY_PATH'" <<'REMOTE'
           set -euo pipefail
-          cd "$1"
-          mkdir -p backups
-          if docker compose ps --status running --services | grep -qx db; then
-            ( umask 077; docker compose exec -T db pg_dump -U postgres -d logitrack | gzip > "backups/pre-deploy-$(date +%Y%m%d-%H%M%S).sql.gz" )
-            ls -1t backups/pre-deploy-*.sql.gz | tail -n +15 | xargs -r rm --
-          fi
-          git pull --ff-only origin main
-          docker compose up -d --build --wait --wait-timeout 300
-          docker image prune -f
-          port=$(grep -E '^WEB_PORT=' .env 2>/dev/null | cut -d= -f2 | sed 's/.*://' || true)
-          curl -fsS "http://localhost:${port:-8001}/health"
-          REMOTE
+          [[ "$DEPLOY_USER" == pasineh-deploy && "$RELEASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$RELEASE_DIGEST" | ssh -T -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -- "$DEPLOY_USER@$DEPLOY_HOST"
 
       - name: Sanity check on production domain
         run: curl -fsS --retry 5 --retry-delay 5 https://passineh.ir/health

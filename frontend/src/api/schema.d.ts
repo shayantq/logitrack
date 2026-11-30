@@ -8800,6 +8800,33 @@ export interface components {
             /** Warehouse Id */
             warehouse_id?: number | null;
         };
+        /** MonitoringCheck */
+        MonitoringCheck: {
+            /** Key */
+            key: "queue" | "backup" | "uploads";
+            /** Status */
+            status: "ok" | "warning" | "critical" | "unknown";
+            /** Message */
+            message: string;
+        };
+        /** OperationsMonitoring */
+        OperationsMonitoring: {
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+            /** Queue Depth */
+            queue_depth: number | null;
+            /** Queue Heartbeat Age Seconds */
+            queue_heartbeat_age_seconds: number | null;
+            /** Backup Last Success At */
+            backup_last_success_at: string | null;
+            /** Upload Failures */
+            upload_failures: number | null;
+            /** Checks */
+            checks: components["schemas"]["MonitoringCheck"][];
+        };
         /** OperationsOverview */
         OperationsOverview: {
             /** Pending */
@@ -8820,6 +8847,7 @@ export interface components {
             unconfirmed: components["schemas"]["MessageFailureOut"][];
             /** Tasks */
             tasks: components["schemas"]["TaskFailureOut"][];
+            monitoring: components["schemas"]["OperationsMonitoring"];
         };
         /** OrderAssignRequest */
         OrderAssignRequest: {

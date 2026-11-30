@@ -1,15 +1,11 @@
 """
 ورود به نسخه نمایشی خصوصی با لینک مخفی — در مستندات API دیده نمی‌شود و بدون توکن درست، مثل مسیری ناموجود 404 می‌دهد.
 """
-from datetime import datetime, timedelta, timezone
-
-from fastapi import APIRouter, HTTPException
-from jose import jwt
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from app.core import demo
-from app.core.security import ALGORITHM, SECRET_KEY
-from app.models import User
+from app.services import session_service
 
 router = APIRouter(prefix="/demo", include_in_schema=False)
 
@@ -19,16 +15,11 @@ class DemoSessionIn(BaseModel):
 
 
 @router.post("/session")
-def start_session(data: DemoSessionIn):
+def start_session(data: DemoSessionIn, request: Request, response: Response):
     if not demo.token_matches(data.token):
         raise HTTPException(status_code=404, detail="Not Found")
-    db = demo.session_factory()()
-    try:
-        user = db.query(User).filter(User.username == demo.DEMO_USERNAME).first()
-        if user is None:
-            raise HTTPException(status_code=503, detail="نسخه نمایشی در حال آماده‌سازی است؛ چند دقیقه دیگر دوباره امتحان کنید.")
-        token = jwt.encode({"sub": user.username, "id": user.id, "tv": user.token_version or 0, "demo": True,
-                            "exp": datetime.now(timezone.utc) + timedelta(hours=demo.SESSION_HOURS)}, SECRET_KEY, algorithm=ALGORITHM)
-        return {"access_token": token, "token_type": "bearer", "reset_minutes": demo.RESET_MINUTES}
-    finally:
-        db.close()
+    cookie, deadline = demo.new_browser_session()
+    payload = demo.access_payload(deadline)
+    session_service.set_refresh_cookie(request, response, cookie)
+    response.headers["Cache-Control"] = "no-store"
+    return {**payload, "reset_minutes": demo.RESET_MINUTES}

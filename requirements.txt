@@ -18,6 +18,8 @@ psycopg-binary==3.3.4
 # ---- احراز هویت ----
 python-jose==3.5.0
 passlib==1.7.4
+cryptography==50.0.2
+webauthn==3.0.1
 # کد QR ورود دومرحله‌ای (SVG، بدون Pillow)
 qrcode==8.2
 # bcrypt 4.0.1 آخرین نسخه سازگار با passlib 1.7.4 است — ارتقا ندهید
@@ -44,7 +46,9 @@ httpx==0.28.1
 # ---- وابستگی‌های غیرمستقیم (برای بیلد تکرارپذیر) ----
 annotated-types==0.7.0
 anyio==4.14.2
+cbor2==6.3.0
 certifi==2026.10.19
+cffi==2.1.1
 click==8.4.2
 colorama==0.4.6
 dnspython==2.9.2
@@ -54,6 +58,9 @@ h11==0.16.0
 httpcore==1.0.9
 idna==3.18
 pyasn1==0.6.5
+pyasn1-modules==0.4.2
+pycparser==3.12
+pyOpenSSL==26.4.0
 rsa==4.9.1
 six==1.17.0
 typing-inspection==0.4.2

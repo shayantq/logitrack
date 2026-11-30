@@ -311,6 +311,11 @@ def test_erase_removes_personal_data_and_files_but_keeps_ledger_and_other_tenant
 
 
 def test_platform_health_reports_queue_state(env):
-    body = env.client.get("/platform/operations", headers=_auth(env.support)).json()
+    response = env.client.get("/platform/operations", headers=_auth(env.support))
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    body = response.json()
     assert {"pending", "oldest_pending_seconds", "queue_depth", "messages", "tasks"} <= set(body)
+    assert {c["key"] for c in body["monitoring"]["checks"]} == {"queue", "backup", "uploads"}
+    assert env.client.get("/platform/operations").status_code == 401
+    assert env.client.get("/platform/operations", headers=_auth(env.a.admin)).status_code == 403
     assert env.client.post(f"/platform/organizations/{env.a.org.id}/suspend", headers=_auth(env.a.admin), json={"reason": "تلاش", "confirm_slug": "alpha"}).status_code == 403

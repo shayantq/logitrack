@@ -73,6 +73,10 @@ def test_production_rejects_placeholder_and_short_secrets(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "k" * 48)
     monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:a-real-random-db-password@db:5432/logitrack")
     monkeypatch.delenv("DEMO_DATABASE_URL", raising=False)
+    monkeypatch.delenv("TOTP_ENCRYPTION_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="TOTP_ENCRYPTION_KEY"):
+        security.enforce_production_settings()
+    monkeypatch.setenv("TOTP_ENCRYPTION_KEY", "ab" * 32)
     security.enforce_production_settings()
     assert all(ok for _, ok in security.insecure_settings())
 

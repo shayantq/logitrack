@@ -16,6 +16,9 @@ frontend/dist/
 # داده‌ها و فایل‌های آپلودی (مدارک رانندگان، لوگوها و ...)
 media/
 backups/
+backup-status/
+.pasineh-release/
+*.tsbuildinfo
 *.db
 *.sql.gz
 

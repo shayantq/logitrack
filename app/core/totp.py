@@ -42,7 +42,7 @@ def code_at(secret: str, now: float | None = None) -> str:
 def verify(secret: str, code: str, last_step: int | None, now: float | None = None) -> int | None:
     """شماره گام کد درست را برمی‌گرداند (برای جلوگیری از استفاده دوباره) یا None."""
     code = "".join(ch for ch in (code or "") if ch.isdigit())
-    if len(code) != DIGITS or not secret:
+    if len(code) != DIGITS or not code.isascii() or not secret:
         return None
     step = current_step(now)
     for candidate in range(step - WINDOW, step + WINDOW + 1):

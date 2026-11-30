@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.iran import latin_digits
-from app.core.tenancy import SKIP_TENANT_FILTER, set_tenant
+from app.core.tenancy import set_tenant
 from app.models import Customer, Order, User
 from app.models_productivity import CustomerRequest
 from app.schemas.operations import ReceiptCreate
@@ -50,9 +50,8 @@ def _check_kind(order: Order, kind: str) -> None:
 
 
 def submit(db: Session, code: str, data) -> dict:
-    from app.services.tracking_service import verify_phone
-    normalized = latin_digits(code.strip()).upper()
-    order = db.query(Order).options(selectinload(Order.items)).filter(Order.tracking_code == normalized).execution_options(**SKIP_TENANT_FILTER).first()
+    from app.services.tracking_service import order_by_tracking, verify_phone
+    order = order_by_tracking(db, code)
     if order is None:
         raise NotFoundError("سفارشی با این کد پیگیری یافت نشد.")
     set_tenant(db, order.organization_id)

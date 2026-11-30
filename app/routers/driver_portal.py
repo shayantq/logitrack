@@ -36,7 +36,7 @@ def _call(fn, *args, **kwargs):
 
 def _file(path_and_type):
     path, media_type = path_and_type
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+    return FileResponse(path, media_type=media_type)
 
 
 # ---------------------------------------------------------------------------

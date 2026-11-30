@@ -1,0 +1,2 @@
+# Install as /etc/sudoers.d/pasineh-release with mode 0440 and validate with visudo.
+pasineh-deploy ALL=(root) NOPASSWD: /usr/local/sbin/pasineh-release ""

@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime, timezone
 import secrets
-from sqlalchemy import Column, Integer, String, Float, ForeignKey, Enum, Boolean, Date, DateTime, Time, UniqueConstraint, CheckConstraint, Text, JSON, Index, and_
+from sqlalchemy import Column, Integer, BigInteger, LargeBinary, String, Float, ForeignKey, Enum, Boolean, Date, DateTime, Time, UniqueConstraint, CheckConstraint, Text, JSON, Index, and_
 from sqlalchemy.orm import relationship
 from app.database import Base, Money
 from app.core.tenancy import TenantScoped
@@ -203,9 +203,10 @@ class User(TenantScoped, Base):
     locked_until = Column(DateTime, nullable=True)
     last_login_at = Column(DateTime, nullable=True)
     # ورود دومرحله‌ای (app/core/totp.py): راز تا تأیید اولین کد فعال نیست؛ آخرین گام مصرف‌شده جلوی استفاده دوباره را می‌گیرد
-    totp_secret = Column(String(64), nullable=True)
+    totp_secret = Column(Text, nullable=True)
     totp_enabled_at = Column(DateTime, nullable=True)
     totp_last_step = Column(Integer, nullable=True)
+    passkey_handle = Column(LargeBinary(32), nullable=True)
     # راهنمای تعاملی: {"<شناسه راهنما>": "done" | "skipped"} — فقط بار اول خودکار باز می‌شود
     tour_state = Column(JSON, nullable=True)
 
@@ -680,6 +681,7 @@ class DriverDocument(TenantScoped, Base):
     content_type = Column(String(64), nullable=False)
     size_bytes = Column(Integer, nullable=False)
     uploaded_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    expires_at = Column(DateTime, nullable=True, index=True)
 
 
 class DriverShift(TenantScoped, Base):
@@ -971,6 +973,34 @@ class ProductPrice(TenantScoped, Base):
     created_by_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     product = relationship("Product", back_populates="prices")
+
+
+class PasskeyCredential(Base):
+    __tablename__ = "passkey_credentials"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_id = Column(LargeBinary, nullable=False, unique=True)
+    public_key = Column(LargeBinary, nullable=False)
+    sign_count = Column(BigInteger, nullable=False)
+    name = Column(String(80), nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    last_used_at = Column(DateTime, nullable=True)
+
+
+class PasskeyChallenge(Base):
+    __tablename__ = "passkey_challenges"
+    __table_args__ = (
+        UniqueConstraint("user_id", "purpose", name="uq_passkey_challenges_user_purpose"),
+        CheckConstraint("purpose IN ('registration', 'login')", name="ck_passkey_challenges_purpose"),
+    )
+
+    value = Column(String(43), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    purpose = Column(String(12), nullable=False)
+    token_version = Column(Integer, nullable=False)
+    session_family = Column(String(32), nullable=True)
+    expires_at = Column(DateTime, nullable=False)
 
 
 class PasswordReset(Base):

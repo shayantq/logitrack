@@ -5,7 +5,7 @@ from jose import jwt
 from starlette.requests import Request
 
 from app.core import demo
-from app.core.security import ALGORITHM, SECRET_KEY, bcrypt_context
+from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, SECRET_KEY, bcrypt_context
 from app.database import get_db
 from app.models import Organization, RoleEnum, User
 
@@ -41,6 +41,20 @@ def test_link_opens_admin_session(demo_env):
     claims = jwt.decode(res.json()["access_token"], SECRET_KEY, algorithms=[ALGORITHM])
     assert claims["demo"] is True and claims["sub"] == demo.DEMO_USERNAME
     assert res.json()["reset_minutes"] == 30
+
+
+def test_demo_reloads_from_its_scoped_cookie(demo_env, monkeypatch):
+    link = demo_env.post("/demo/session", json={"token": TOKEN})
+    assert link.status_code == 200 and "HttpOnly" in link.headers["set-cookie"]
+    assert TOKEN not in link.headers["set-cookie"]
+    headers = {"X-Requested-With": "pasineh"}
+    refresh = demo_env.post("/auth/refresh", headers=headers)
+    assert refresh.status_code == 200
+    assert refresh.json()["expires_in"] <= ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    claims = jwt.decode(refresh.json()["access_token"], SECRET_KEY, algorithms=[ALGORITHM])
+    assert claims["demo"] is True
+    monkeypatch.setenv("DEMO_ACCESS_TOKEN", "rotated-local-demo-link-" + "x" * 20)
+    assert demo_env.post("/auth/refresh", headers=headers).status_code == 401
 
 
 def _request(token: str, method: str, path: str) -> Request:

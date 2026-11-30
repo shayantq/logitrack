@@ -1,6 +1,7 @@
 /** برچسب‌ها و ابزارهای احراز هویت راننده (مرحله ۶) */
 import { Bike, Bus, Car, Container, Truck, type LucideIcon } from "lucide-react";
-import { ApiError, errorMessage, tokenStore } from "@/api/client";
+import { ApiError, errorMessage, handleUnauthorizedAuthorization } from "@/api/client";
+import { accessTokenForRequest } from "@/auth/session";
 import type { Tone } from "@/ui/primitives";
 
 export type DriverStatus = "incomplete" | "submitted" | "approved" | "rejected";
@@ -99,16 +100,19 @@ export async function compressImage(file: File, maxSide = 2000): Promise<Blob> {
 }
 
 /** آپلود با نوار پیشرفت (fetch پیشرفت آپلود را گزارش نمی‌دهد) */
-export function uploadWithProgress<T>(url: string, file: Blob, filename: string, onProgress: (ratio: number) => void, fields: Record<string, string> = {}): Promise<T> {
+export async function uploadWithProgress<T>(url: string, file: Blob, filename: string, onProgress: (ratio: number) => void, fields: Record<string, string> = {}): Promise<T> {
+  const token = await accessTokenForRequest();
+  if (!token) throw new ApiError("برای بارگذاری مدارک دوباره وارد شوید.", 401);
+  const authorization = `Bearer ${token}`;
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
-    const token = tokenStore.get();
-    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("Authorization", authorization);
     xhr.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
       let body: unknown = {};
       try { body = JSON.parse(xhr.responseText || "{}"); } catch { /* پاسخ غیر JSON */ }
+      if (xhr.status === 401) handleUnauthorizedAuthorization(authorization);
       if (xhr.status >= 200 && xhr.status < 300) resolve(body as T);
       else reject(new ApiError(errorMessage(body, "آپلود ناموفق بود."), xhr.status));
     };

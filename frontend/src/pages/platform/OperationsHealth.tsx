@@ -5,7 +5,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
-import { api, errorMessage, unwrap } from "@/api/client";
+import { api, errorMessage, unwrap, type Schemas } from "@/api/client";
 import { useMe } from "@/auth/AuthContext";
 import { useToast } from "@/components/Toast";
 import { faNumber, faShortDateTime } from "@/lib/format";
@@ -13,6 +13,42 @@ import { promptDialog } from "@/ui/dialogs";
 import { Badge, Button, Card, CardHeader, ErrorState, Skeleton } from "@/ui/primitives";
 
 const KEY = ["platform-operations"];
+const CHECK_LABELS = { queue: "صف وظایف", backup: "بکاپ", uploads: "بارگذاری فایل" };
+const CHECK_STATES = {
+  ok: { tone: "success", label: "سالم" },
+  warning: { tone: "warning", label: "هشدار" },
+  critical: { tone: "danger", label: "نیاز به رسیدگی" },
+  unknown: { tone: "muted", label: "نامعلوم" },
+} as const;
+
+function MonitoringChecks({ monitoring }: { monitoring: Schemas["OperationsMonitoring"] }) {
+  const details = {
+    queue: monitoring.queue_depth == null ? null
+      : `${faNumber(monitoring.queue_depth)} وظیفه در صف${monitoring.queue_heartbeat_age_seconds == null ? "" : ` · آخرین تپش ${faNumber(monitoring.queue_heartbeat_age_seconds)} ثانیه پیش`}`,
+    backup: monitoring.backup_last_success_at == null ? null : `آخرین بکاپ تأییدشده ${faShortDateTime(monitoring.backup_last_success_at)}`,
+    uploads: monitoring.upload_failures == null ? null : `${faNumber(monitoring.upload_failures)} خطای سمت سرور`,
+  };
+  return (
+    <section className="border-b border-border px-5 py-4" aria-label="هشدارهای پایش" data-testid="operations-monitoring">
+      <ul className="grid gap-3 sm:grid-cols-3">
+        {monitoring.checks.map(check => {
+          const state = CHECK_STATES[check.status];
+          return (
+            <li key={check.key} className="rounded-xl border border-border bg-surface-2 p-3" data-testid={`monitoring-check-${check.key}`} data-status={check.status}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-text">{CHECK_LABELS[check.key]}</h4>
+                <Badge tone={state.tone} dot>{state.label}</Badge>
+              </div>
+              <p className="mt-2 text-sm leading-6 text-text-2">{check.message}</p>
+              {details[check.key] && <p className="mt-2 text-xs leading-5 text-muted">{details[check.key]}</p>}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-3 text-xs text-muted">آخرین بررسی {faShortDateTime(monitoring.checked_at)}</p>
+    </section>
+  );
+}
 
 /** قابلیت‌هایی که می‌شود سریع خاموش کرد؛ توقف اضطراری بر فهرست مجاز مقدم است */
 function FeatureFlags({ isAdmin }: { isAdmin: boolean }) {
@@ -45,7 +81,7 @@ export function OperationsHealth() {
   const toast = useToast();
   const queryClient = useQueryClient();
   const isAdmin = me.role === "platform_admin";
-  const { data, error, refetch, isLoading } = useQuery({ queryKey: KEY, queryFn: () => unwrap(api.GET("/platform/operations")), refetchInterval: 60_000 });
+  const { data, error, refetch, isLoading, isFetching } = useQuery({ queryKey: KEY, queryFn: () => unwrap(api.GET("/platform/operations")), refetchInterval: 30_000 });
   const replay = useMutation({
     mutationFn: async ({ kind, id, reason }: { kind: "message" | "task"; id: number; reason: string }) => {
       if (kind === "message") await unwrap(api.POST("/platform/operations/messages/{message_id}/retry", { params: { path: { message_id: id } }, body: { reason, conflict_reviewed: false } }));
@@ -83,7 +119,10 @@ export function OperationsHealth() {
   return (
     <Card className="mb-6" data-testid="operations-health">
       <CardHeader title="سلامت پس‌زمینه"
-        subtitle={`${faNumber(data.pending)} پیام در صف ارسال${data.oldest_pending_seconds > 0 ? ` · قدیمی‌ترین ${faNumber(Math.round(data.oldest_pending_seconds / 60))} دقیقه` : ""} · صف وظایف: ${data.queue_depth == null ? "نامعلوم" : faNumber(data.queue_depth)}`} />
+        subtitle={`${faNumber(data.pending)} پیام در صف ارسال${data.oldest_pending_seconds > 0 ? ` · قدیمی‌ترین ${faNumber(Math.round(data.oldest_pending_seconds / 60))} دقیقه` : ""}`}
+        actions={<Button size="sm" variant="secondary" icon={<RotateCcw className="size-4" />} loading={isFetching}
+          data-testid="refresh-operations" onClick={() => refetch()}>بررسی دوباره</Button>} />
+      <MonitoringChecks monitoring={data.monitoring} />
       {unconfirmed.length > 0 && (
         <section className="border-b border-border" data-testid="unconfirmed-messages">
           <p className="px-5 pt-3 text-sm font-bold">نتیجه نامعلوم ({faNumber(unconfirmed.length)})</p>

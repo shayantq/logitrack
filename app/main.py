@@ -20,11 +20,11 @@ from app.core.observability import MetricsMiddleware, configure_logging, render_
 from app.core.request_context import RequestContextMiddleware, request_id
 from app.core.security import enforce_production_settings, is_production
 from app.core.validation_messages import translate
-from app.core.tenancy import TenantIsolationError
+from app.core.tenancy import TenantIsolationError, set_system_scope
 from app.services.stock_ledger import LedgerViolationError
 
 from app.routers import (
-    auth, inventory, orders, users, vehicles, reports, warehouses, notifications, platform,
+    auth, passkeys, inventory, orders, users, vehicles, reports, warehouses, notifications, platform,
     organization, organization_requests, drivers, dispatch, driver_portal, performance, tracking, routes, tickets, stocktakes, catalog, replenishment,
     partners, wms, locations, inbound, fulfillment, control, demo, planning, action_center, exceptions as exceptions_router, field_ops,
 )
@@ -64,8 +64,8 @@ app = FastAPI(
 # IP و مرورگر هر درخواست برای گزارش فعالیت (app/services/audit_service.py)
 app.add_middleware(MetricsMiddleware)
 app.add_middleware(RequestContextMiddleware)
-# هدرهای امنیتی، no-store برای پاسخ‌های حساس و CSP در حالت گزارش (app/core/http_security.py)
-app.add_middleware(SecurityHeadersMiddleware, csp=build_csp(SPA_INDEX))
+# هدرهای امنیتی، CSP اجرایی و no-store برای پاسخ‌های حساس (app/core/http_security.py)
+app.add_middleware(SecurityHeadersMiddleware, csp=build_csp(SPA_INDEX), development_docs=not _PRODUCTION)
 
 # فرانت‌اند از همین سرور سرو می‌شود (same-origin) و به CORS نیازی ندارد.
 # اگر کلاینت دیگری روی دامنه جدا دارید، آدرس‌هایش را با کاما در CORS_ORIGINS بنویسید.
@@ -169,14 +169,16 @@ def health_check(db: db_dependency):
 def internal_metrics(request: Request, db: db_dependency):
     """بدون METRICS_TOKEN این مسیر وجود ندارد. توکن نادرست هم همان ۴۰۴ را می‌گیرد تا وجود مسیر لو نرود."""
     token = os.getenv("METRICS_TOKEN", "").strip()
-    provided = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-    if not token or not secrets.compare_digest(provided.encode(), token.encode()):
+    scheme, _, provided = request.headers.get("authorization", "").partition(" ")
+    if not token or scheme.lower() != "bearer" or not secrets.compare_digest(provided.strip().encode(), token.encode()):
         raise HTTPException(status_code=404)
+    set_system_scope(db)
     return Response(render_metrics(db), media_type="text/plain; version=0.0.4")
 
 
 # اتصال روترهای API
 app.include_router(auth.router)
+app.include_router(passkeys.router)
 app.include_router(users.router)
 app.include_router(inventory.router)
 app.include_router(orders.router)

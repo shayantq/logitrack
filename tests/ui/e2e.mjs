@@ -4,6 +4,7 @@
 //   استفاده:  node e2e.mjs http://localhost:8002   (داده می‌نویسد — فقط روی استک تست)
 import { appendFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { waitForPageCondition } from "./wait-for-page-condition.mjs";
 
 const BASE = process.argv[2] || "http://localhost:8001";
 const results = [];
@@ -25,6 +26,12 @@ const browser = await chromium.launch({ args: [
 
 // زمان هر نشست برای پیدا کردن کندترین بخش‌ها؛ آخر اجرا چاپ می‌شود
 const sessionTimes = [];
+async function sessionBearer(page) {
+  const response = await page.context().request.post(`${BASE}/auth/refresh`, { headers: { "X-Requested-With": "pasineh" } });
+  if (!response.ok()) throw new Error(`Could not renew the test browser session (${response.status()})`);
+  return (await response.json()).access_token;
+}
+
 async function session(scope, username, password, scenario, contextOptions = {}) {
   const started = Date.now();
   try {
@@ -47,10 +54,7 @@ async function runSession(scope, username, password, scenario, contextOptions = 
   page.on("pageerror", e => errors.push(`pageerror: ${e.message}`));
   // پاسخ‌های 4xx سناریوهای خطای عمدی (رمز اشتباه و ...) را مرورگر به‌صورت «Failed to load resource» لاگ می‌کند؛
   // درستی آن جریان‌ها با assertion خودشان بررسی می‌شود
-  // waitForFunction خود Playwright کد آزمون را با new Function در صفحه اجرا می‌کند؛ CSP (حالت گزارش) آن را گزارش می‌دهد.
-  // اپ هیچ eval ندارد، پس فقط همین گزارش نادیده گرفته می‌شود و هر تخطی دیگر CSP همچنان خطاست
-  const harnessEval = text => text.startsWith("[Report Only]") && text.includes("'unsafe-eval'");
-  page.on("console", m => { if (m.type() === "error" && !m.text().startsWith("Failed to load resource") && !harnessEval(m.text())) errors.push(`console: ${m.text()}`); });
+  page.on("console", m => { if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) errors.push(`console: ${m.text()}`); });
   try {
     if (username) {
       await page.goto(`${BASE}/app/login`);
@@ -100,6 +104,12 @@ const toast = page => page.locator("[data-testid=toast]").first().textContent({ 
 // ---------------- ادمین سازمان ----------------
 await session("org_admin", "qazvin_admin", "admin123", async page => {
   check("org_admin", "lands on dashboard", /\/app\/?$/.test(page.url()), page.url());
+  const renewed = page.waitForResponse(response => response.url() === `${BASE}/auth/refresh` && response.status() === 200);
+  await page.reload();
+  await renewed;
+  await page.waitForSelector("[data-testid=org-name]");
+  const savedAccessToken = await page.evaluate(() => localStorage.getItem("access_token") || sessionStorage.getItem("access_token"));
+  check("org_admin", "reload restores the session without an access token in browser storage", savedAccessToken === null);
   await page.click("[data-testid=overview-toggle]");
   await page.waitForSelector("text=کالاهای رو‌به‌اتمام");
 
@@ -178,13 +188,13 @@ await session("org_admin", "qazvin_admin", "admin123", async page => {
   }
   await page.click("[data-testid=app-nav] >> text=پروفایل سازمان");
   await page.waitForSelector("[data-testid=org-profile-form]");
-  await page.waitForFunction(() => document.querySelector("[data-testid=org-profile-form] input")?.value.length > 0);
+  await waitForPageCondition(page, () => document.querySelector("[data-testid=org-profile-form] input")?.value.length > 0);
   check("org_admin", "organization profile loaded", true);
 
   // تغییر تم از منوی بالا ← کل پنل تاریک می‌شود و انتخاب ذخیره می‌ماند
   await page.click("[data-testid=theme-toggle]");   // یک کلیک، بدون منو
   check("org_admin", "theme toggles with one click (no menu)", (await page.locator("[role=menu]").count()) === 0);
-  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");   // پس از انیمیشن دایره‌ای
+  await waitForPageCondition(page, () => document.documentElement.dataset.theme === "dark");   // پس از انیمیشن دایره‌ای
   check("org_admin", "dark theme applied", (await page.evaluate(() => document.documentElement.dataset.theme)) === "dark");
   await page.reload();
   await page.waitForSelector("[data-testid=org-name]");
@@ -307,7 +317,7 @@ await session("kyc-driver", null, null, async page => {
   for (let attempt = 1; attempt <= 3; attempt++) {
     if (attempt > 1) await page.click("[data-testid=recorder-retake]");
     // صبر تا دوربین ساختگی واقعاً تصویر بدهد
-    await page.waitForFunction(() => { const v = document.querySelector("[data-testid=recorder-live]"); return v?.srcObject && v.readyState >= 2 && v.videoWidth > 0; }, null, { timeout: 20000 });
+    await waitForPageCondition(page, () => { const v = document.querySelector("[data-testid=recorder-live]"); return v?.srcObject && v.readyState >= 2 && v.videoWidth > 0; }, null, { timeout: 20000 });
     await page.click("[data-testid=recorder-start]");
     // دکمه «توقف» با شروع ضبط جای «شروع» را می‌گیرد؛ کلیک مستقیم (بدون انتظار برای پایدار شدن انیمیشن پنجره)
     // تا زیر بار سیستم، ضبط تا سقف زمان ادامه پیدا نکند
@@ -373,9 +383,9 @@ await session("kyc-admin", "qazvin_admin", "admin123", async page => {
   await page.click("[data-testid=app-nav] >> text=احراز هویت رانندگان");
   await page.locator("[data-testid=drivers-table] tbody tr", { hasText: "راننده آزمون" }).first().click();
   // مدارک یکی‌یکی بارگذاری می‌شوند؛ صبر تا همه ۶ تصویر و ویدیو حاضر و بارگذاری‌شده باشند
-  await page.waitForFunction(() => {
+  await waitForPageCondition(page, () => {
     const imgs = [...document.querySelectorAll("[data-testid=review-documents] img")];
-    return imgs.length === 6 && imgs.every(i => i.complete && i.naturalWidth > 0) && document.querySelector("[data-testid=review-video]");
+    return imgs.length === 6 && imgs.every(i => i.complete && i.naturalWidth > 0) && !!document.querySelector("[data-testid=review-video]");
   }, null, { timeout: 20000 });
   check("kyc-admin", "documents load for own org admin", (await page.locator("[data-testid=review-documents] img").count()) === 6);
   check("kyc-admin", "identity video shown", (await page.locator("[data-testid=review-video]").count()) === 1);
@@ -460,7 +470,7 @@ await session("portal-driver", kycUser, "driver123", async page => {
   check("portal-driver", "agenda shows a full week", (await page.locator("[data-testid=agenda-day]").count()) === 7);
   const firstDay = await page.locator("[data-testid=agenda-day]").first().getAttribute("data-day");
   await page.click("[data-testid=week-prev]");
-  await page.waitForFunction(d => document.querySelector("[data-testid=agenda-day]")?.getAttribute("data-day") !== d, firstDay);
+  await waitForPageCondition(page, d => document.querySelector("[data-testid=agenda-day]")?.getAttribute("data-day") !== d, firstDay);
   await page.locator("[data-testid=agenda-day]").nth(2).click();
   await page.waitForSelector("[data-testid=agenda-selected] >> text=کارنامه");
   check("portal-driver", "past days open as history (کارنامه)", true);
@@ -652,7 +662,7 @@ await session("search", "qazvin_admin", "admin123", async page => {
   await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
   await page.waitForSelector("[data-testid=orders-table] tbody tr");
   const codes = async () => (await page.locator("[data-testid=orders-table] tbody tr td:first-child").allTextContents()).join(" ");
-  const waitList = () => page.waitForFunction(() => !document.querySelector("[data-testid=orders-count]")?.textContent?.includes("در حال"));
+  const waitList = () => waitForPageCondition(page, () => !document.querySelector("[data-testid=orders-count]")?.textContent?.includes("در حال"));
 
   await page.click("[data-testid=date-presets] [data-preset=today]");
   check("search", "preset remains a draft until applied", !page.url().includes("delivery_from="));
@@ -662,7 +672,7 @@ await session("search", "qazvin_admin", "admin123", async page => {
   check("search", "«today» preset includes today's order", (await codes()).includes(perfOrder.tracking_code));
   await page.click("[data-testid=date-presets] [data-preset=tomorrow]");
   await page.click("[data-testid=search-submit]");
-  await page.waitForFunction(c => !document.querySelector("[data-testid=orders-table]")?.textContent?.includes(c), perfOrder.tracking_code);
+  await waitForPageCondition(page, c => !document.querySelector("[data-testid=orders-table]")?.textContent?.includes(c), perfOrder.tracking_code);
   check("search", "«tomorrow» preset excludes today's order", (await codes()).includes(pendingOrder.tracking_code));
 
   // جستجوی پیشرفته
@@ -672,7 +682,7 @@ await session("search", "qazvin_admin", "admin123", async page => {
   await page.fill("[data-testid=search-code]", perfOrder.tracking_code.slice(-5));
   await page.click("[data-testid=search-apply]");
   await page.waitForURL(/driver=/);
-  await page.waitForFunction(c => {
+  await waitForPageCondition(page, c => {
     const rows = document.querySelectorAll("[data-testid=orders-table] tbody tr");
     return rows.length === 1 && rows[0].textContent.includes(c);
   }, perfOrder.tracking_code, { timeout: 15000 });
@@ -964,10 +974,10 @@ await session("stocktake-manager", "qazvin_manager", "manager123", async page =>
   // در زبانه «شمرده‌نشده» هر قلم پس از ثبت از فهرست خارج می‌شود
   await page.locator("[data-testid=stocktake-qty]").first().fill("100");
   await page.locator("[data-testid=stocktake-qty]").first().press("Enter");
-  await page.waitForFunction(() => document.querySelectorAll("[data-testid=stocktake-line]").length === 1);
+  await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=stocktake-line]").length === 1);
   await page.locator("[data-testid=stocktake-qty]").first().fill("100");
   await page.locator("[data-testid=stocktake-qty]").first().press("Enter");
-  await page.waitForFunction(() => !document.querySelector("[data-testid=stocktake-submit]")?.hasAttribute("disabled"));
+  await waitForPageCondition(page, () => !document.querySelector("[data-testid=stocktake-submit]")?.hasAttribute("disabled"));
   await page.click("[data-testid=stocktake-submit]");
   await page.click("[data-testid=confirm-dialog] [data-testid=dialog-ok]");
   await page.waitForSelector("[data-testid=stocktake-waiting]");
@@ -991,7 +1001,7 @@ await session("stocktake-recount", "qazvin_manager", "manager123", async page =>
   check("stocktake", "manager sees the recount request", (await page.locator("[data-testid=stocktake-count]").textContent()).includes("شمارش مجدد"));
   await page.locator("[data-testid=stocktake-qty]").first().fill("101");
   await page.locator("[data-testid=stocktake-qty]").first().press("Enter");
-  await page.waitForFunction(() => !document.querySelector("[data-testid=stocktake-submit]")?.hasAttribute("disabled"));
+  await waitForPageCondition(page, () => !document.querySelector("[data-testid=stocktake-submit]")?.hasAttribute("disabled"));
   await page.click("[data-testid=stocktake-submit]");
   await page.click("[data-testid=confirm-dialog] [data-testid=dialog-ok]");
   await page.waitForSelector("[data-testid=stocktake-waiting]");
@@ -1002,7 +1012,7 @@ await session("stocktake-approve", "qazvin_admin", "admin123", async page => {
   await page.click("[data-testid=stocktake-approve]");
   await page.click("[data-testid=confirm-dialog] [data-testid=dialog-ok]");
   await page.waitForSelector("[data-testid=stocktake-steps] li:last-child >> svg");
-  await page.waitForFunction(() => document.body.textContent.includes("تأیید و اعمال‌شده"));
+  await waitForPageCondition(page, () => document.body.textContent.includes("تأیید و اعمال‌شده"));
   check("stocktake", "approval adjusted stock via the ledger", (await page.locator("[data-testid=stocktake-variance-table]").textContent()).includes("اصلاح"));
 });
 
@@ -1093,7 +1103,7 @@ await session("users-manage", "qazvin_admin", "admin123", async page => {
   await page.click("[data-testid=app-nav] >> text=گزارش فعالیت");
   await page.waitForSelector("[data-testid=activity-table]");
   await choose(page, "[data-testid=activity-category]", "users");
-  await page.waitForFunction(() => [...document.querySelectorAll("[data-testid=activity-row]")].every(r => r.dataset.action.startsWith("user.")));
+  await waitForPageCondition(page, () => [...document.querySelectorAll("[data-testid=activity-row]")].every(r => r.dataset.action.startsWith("user.")));
   const actions = await page.locator("[data-testid=activity-row]").evaluateAll(rows => rows.map(r => r.dataset.action));
   check("users", "activity log: create, reset, deactivate", ["user.create", "user.reset_password", "user.deactivate"].every(a => actions.includes(a)), actions.join(","));
 });
@@ -1202,7 +1212,7 @@ await session("catalog", "qazvin_admin", "admin123", async page => {
   await page.fill("[data-testid=price-subsidy]", "10");
   check("catalog", "subsidy preview computes the selling price", latinize(await page.locator("[data-testid=price-preview]").textContent()).replace(/[,٬]/g, "").includes("1800000"));
   await page.click("[data-testid=price-submit]");
-  await page.waitForFunction(() => (document.querySelector("[data-testid=catalog-current-price]")?.textContent ?? "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[,٬]/g, "").includes("1800000"), null, { timeout: 15000 });
+  await waitForPageCondition(page, () => (document.querySelector("[data-testid=catalog-current-price]")?.textContent ?? "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[,٬]/g, "").includes("1800000"), null, { timeout: 15000 });
   check("catalog", "new dated price becomes current", latinize(await page.locator("[data-testid=catalog-current-price]").textContent()).replace(/[,٬]/g, "").includes("1800000"));
   await page.click("[data-testid=catalog-product] button >> text=تنوع‌ها");
   await page.fill("[data-testid=variant-sku]", `VAR-${runId}`);
@@ -1471,7 +1481,7 @@ await session("wms-control", "qazvin_admin", "admin123", async page => {
   check("wms-control", "nav groups collapse and the sidebar folds to icons", true);
 
   await page.click("[data-testid=app-nav] >> text=شاخص‌های عملکرد");
-  await page.waitForFunction(() => document.querySelectorAll("[data-testid=kpi-tile]").length === 10, null, { timeout: 15000 });
+  await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=kpi-tile]").length === 10, null, { timeout: 15000 });
   check("wms-control", "KPI dashboard shows ten indicators with trend charts", (await page.locator("[data-testid=kpi-trend]").count()) === 2);
 
   await page.click("[data-testid=app-nav] >> text=ارزش‌گذاری و کالای راکد");
@@ -1512,11 +1522,11 @@ await session("wms-control", "qazvin_admin", "admin123", async page => {
   check("wms-control", "global scan resolves a product barcode and opens its stock card", true);
 
   await page.click("[data-testid=app-nav] >> text=آمادگی راه‌اندازی");
-  await page.waitForFunction(() => document.querySelectorAll("[data-testid=readiness-check]").length >= 10, null, { timeout: 15000 });
+  await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=readiness-check]").length >= 10, null, { timeout: 15000 });
   check("wms-control", "readiness checklist scores automatic and manual checks",
     (await page.locator("[data-testid=manual-item]").count()) === 7, await page.locator("[data-testid=readiness-score]").textContent());
   await page.click("[data-testid=app-nav] >> text=گردش‌کار اسناد");
-  await page.waitForFunction(() => document.querySelectorAll("[data-testid=workflow-item]").length >= 9);
+  await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=workflow-item]").length >= 9);
   check("wms-control", "document workflows page lists the state machines", true);
 
   // قطع شبکه: نوار وضعیت، و برگشت اتصال
@@ -1550,10 +1560,10 @@ await session("wms-control-mobile", "qazvin_manager", "manager123", async page =
   await page.click("[data-testid=mobile-nav] >> text=پیکینگ");
   await page.waitForSelector("[data-testid=mobile-nav]", { state: "detached" });
   check("wms-control-mobile", "mobile drawer opens and closes after navigating", page.url().includes("/app/picking"));
-  const groups = await page.evaluate(async () => {
-    const r = await fetch("/users/me", { headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` } });
+  const groups = await page.evaluate(async token => {
+    const r = await fetch("/users/me", { headers: { Authorization: `Bearer ${token}` } });
     return (await r.json()).permissions;
-  });
+  }, await sessionBearer(page));
   check("wms-control-mobile", "manager has no permission-matrix access by default", !groups.includes("permissions.manage"));
 }, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -1593,7 +1603,7 @@ await session("ux-system-dark", null, null, async page => {
   await page.goto(`${BASE}/track`);
   check("ux", "first visit follows system dark theme", (await page.evaluate(() => document.documentElement.dataset.theme)) === "dark");
   await page.click("[data-testid=theme-toggle]");
-  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  await waitForPageCondition(page, () => document.documentElement.dataset.theme === "light");
   check("ux", "one click switches to light and is remembered", (await page.evaluate(() => localStorage.getItem("theme"))) === "light");
 }, { colorScheme: "dark" });
 await session("ux-scroll", null, null, async page => {
@@ -1713,7 +1723,7 @@ await session("info-pages", null, null, async page => {
   const totalFaq = await page.locator("[data-testid=faq-item]").count();
   check("info", "FAQ has many organization questions", totalFaq >= 30, String(totalFaq));
   await page.fill("[data-testid=faq-search]", "کمیسیون");
-  await page.waitForFunction(n => document.querySelectorAll("[data-testid=faq-item]").length < n, totalFaq);
+  await waitForPageCondition(page, n => document.querySelectorAll("[data-testid=faq-item]").length < n, totalFaq);
   check("info", "FAQ search filters questions", (await page.locator("[data-testid=faq-item]").count()) >= 1);
   await page.fill("[data-testid=faq-search]", "zzzz-nothing");
   await page.waitForSelector("[data-testid=faq-empty]");
@@ -1723,8 +1733,8 @@ await session("info-pages", null, null, async page => {
   await page.waitForSelector("#q-persian");
   await page.evaluate(() => document.getElementById("q-persian").scrollIntoView({ block: "center" }));
   const opacityOf = () => { let n = document.getElementById("q-persian"), op = 1; while (n) { op *= Number(getComputedStyle(n).opacity); n = n.parentElement; } return op; };
-  const shown = await page.waitForFunction(`(${opacityOf})() > 0.95`, null, { timeout: 8000 }).then(() => true, () => false);
-  check("info", "searched question from page bottom is visible", shown, `opacity=${await page.evaluate(`(${opacityOf})()`)}`);
+  const shown = await waitForPageCondition(page, opacityOf, null, { timeout: 8000, accepts: opacity => opacity > 0.95 }).then(() => true, () => false);
+  check("info", "searched question from page bottom is visible", shown, `opacity=${await page.evaluate(opacityOf)}`);
   await page.fill("[data-testid=faq-search]", "");
   await page.click("[data-testid=faq-categories] [data-category=drivers]");
   check("info", "FAQ category filter", (await page.locator("[data-testid=faq-item]").count()) < totalFaq);
@@ -1735,7 +1745,7 @@ await session("info-pages", null, null, async page => {
   await page.click("[data-testid=footer-site-pages] >> text=درباره ما");
   await page.waitForSelector("[data-testid=about-page]");
   check("info", "about page from footer", page.url().endsWith("/about"));
-  const atTop = await page.waitForFunction(() => window.scrollY === 0, null, { timeout: 3000 }).then(() => true, () => false);
+  const atTop = await waitForPageCondition(page, () => window.scrollY === 0, null, { timeout: 3000 }).then(() => true, () => false);
   check("info", "about page starts at top", atTop, String(await page.evaluate(() => window.scrollY)));
   await page.click("[data-testid=footer-site-pages] >> text=قوانین و مقررات");
   await page.waitForSelector("[data-testid=terms-page]");
@@ -1748,14 +1758,14 @@ await session("info-pages", null, null, async page => {
   const max = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
   const progress = () => page.getAttribute("[data-testid=footer-wordmark]", "data-progress").then(Number);
   await page.evaluate(y => window.scrollTo({ top: y, behavior: "instant" }), max - 120);
-  await page.waitForFunction(() => Number(document.querySelector("[data-testid=footer-wordmark]").dataset.progress) > 0, null, { timeout: 8000 }).catch(() => {});
+  await waitForPageCondition(page, () => Number(document.querySelector("[data-testid=footer-wordmark]").dataset.progress) > 0, null, { timeout: 8000 }).catch(() => {});
   const mid = await progress();
   const rtlCentered = await page.locator("[data-testid=footer-wordmark]").evaluate(el => {
     const box = el.getBoundingClientRect();
     return /^inset\(0px 0px 0px [\d.]+%\)$/.test(el.style.clipPath) && Math.abs(box.left + box.width / 2 - innerWidth / 2) < 1;
   });
   await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
-  await page.waitForFunction(() => document.querySelector("[data-testid=footer-wordmark]").dataset.progress === "1.00", null, { timeout: 8000 }).catch(() => {});
+  await waitForPageCondition(page, () => document.querySelector("[data-testid=footer-wordmark]").dataset.progress === "1.00", null, { timeout: 8000 }).catch(() => {});
   const end = await progress();
   check("info", "centered footer wordmark fills right to left", rtlCentered && mid > 0.2 && mid < 0.95 && end === 1, `${mid} → ${end}`);
 }, { viewport: { width: 1280, height: 800 } });
@@ -1864,7 +1874,7 @@ await session("reorder", "admin", "admin123", async page => {
   await page.fill("[data-testid=rop-lead]", "12");
   await page.click("[data-testid=rop-save]");
   await page.waitForSelector("[data-testid=rop-modal]", { state: "detached" });
-  await page.waitForFunction(s => document.querySelector(`[data-testid=rop-row][data-sku="${s}"]`)?.textContent.includes("۱۲۳"), sku);
+  await waitForPageCondition(page, s => document.querySelector(`[data-testid=rop-row][data-sku="${s}"]`)?.textContent.includes("۱۲۳"), sku);
   check("reorder", "manual reorder point saved", true);
   await page.click(`[data-testid=rop-row][data-sku="${sku}"]`);
   await page.waitForSelector("[data-testid=rop-breakdown] >> text=اختصاصی این کالا");
@@ -1872,7 +1882,7 @@ await session("reorder", "admin", "admin123", async page => {
   await page.click("[data-testid=rop-modal] >> text=خودکار با فرمول");
   await page.click("[data-testid=rop-save]");
   await page.waitForSelector("[data-testid=rop-modal]", { state: "detached" });
-  await page.waitForFunction(s => document.querySelector(`[data-testid=rop-row][data-sku="${s}"]`)?.textContent.includes("خودکار"), sku);
+  await waitForPageCondition(page, s => document.querySelector(`[data-testid=rop-row][data-sku="${s}"]`)?.textContent.includes("خودکار"), sku);
   check("reorder", "back to automatic mode", true);
 });
 
@@ -1885,10 +1895,10 @@ await session("capital", "admin", "admin123", async page => {
   check("capital", "items breakdown", (await rowCount(page, "capital-items")) >= 5);
   check("capital", "missing purchase cost is flagged", (await page.locator("[data-testid=capital-estimated]").count()) === 1);
   await page.fill("[data-testid=capital-price-growth]", "10");
-  await page.waitForFunction(t => Number(document.querySelector("[data-testid=capital-plan]")?.dataset.total) > t, total, { timeout: 10000 });
+  await waitForPageCondition(page, t => Number(document.querySelector("[data-testid=capital-plan]")?.dataset.total) > t, total, { timeout: 10000 });
   check("capital", "higher inflation → more capital", true);
   await page.click("text=۱۲ ماه");
-  await page.waitForFunction(() => document.querySelectorAll("[data-testid=capital-months] tbody tr").length === 12, null, { timeout: 10000 });
+  await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=capital-months] tbody tr").length === 12, null, { timeout: 10000 });
   check("capital", "12-month horizon", true);
 });
 
@@ -1919,7 +1929,7 @@ await session("capital", "admin", "admin123", async page => {
     await page.waitForSelector(`[data-focus="product-${product.id}"].focus-flash`, { timeout: 10000 });
     check("notifications", "click opens the item in the inventory tab", true);
     // اسکرول نرم است و زمانش به طول فهرست و سرعت ماشین بستگی دارد
-    const inView = await page.waitForFunction(id => {
+    const inView = await waitForPageCondition(page, id => {
       const r = document.querySelector(`[data-focus="product-${id}"]`).getBoundingClientRect();
       return r.top >= 0 && r.bottom <= innerHeight;
     }, product.id, { timeout: 8000 }).then(() => true, () => false);
@@ -1936,9 +1946,9 @@ await session("capital", "admin", "admin123", async page => {
     // حذف در رابط کاربری فوری (optimistic) است؛ بررسی سرور بعد از پاسخ خود درخواست DELETE
     const deleted = page.waitForResponse(r => r.request().method() === "DELETE" && /\/notifications\/\d+$/.test(r.url()), { timeout: 10000 });
     await item.locator("[data-testid=notification-dismiss]").click();
-    await page.waitForFunction(n => document.querySelectorAll("[data-testid=notification-item]").length === n - 1, before);
+    await waitForPageCondition(page, n => document.querySelectorAll("[data-testid=notification-item]").length === n - 1, before);
     await deleted;
-    const server = await page.evaluate(async () => (await (await fetch("/notifications/", { headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` } })).json()).items);
+    const server = await page.evaluate(async token => (await (await fetch("/notifications/", { headers: { Authorization: `Bearer ${token}` } })).json()).items, await sessionBearer(page));
     check("notifications", "dismissed item removed on server", !server.some(n => n.message.includes("کالای آزمون اعلان") && n.kind === "low_stock"));
     // خواندن همه
     if (await page.locator("[data-testid=notifications-read-all]").isEnabled()) await page.click("[data-testid=notifications-read-all]");
@@ -1997,8 +2007,9 @@ await session("tour", "qazvin_manager", "manager123", async page => {
   await page.waitForSelector("[data-testid=tour]", { state: "detached" });
   // ذخیره «انجام شد» پس از بسته شدن راهنما ناهمگام است؛ تا چند ثانیه منتظر وضعیت سرور می‌مانیم
   let state = {};
+  const token = await sessionBearer(page);
   for (let i = 0; i < 20 && state["page-reorder"] !== "done"; i++) {
-    state = await page.evaluate(async () => (await (await fetch("/users/me", { headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` } })).json()).tour_state);
+    state = await page.evaluate(async t => (await (await fetch("/users/me", { headers: { Authorization: `Bearer ${t}` } })).json()).tour_state, token);
     if (state["page-reorder"] !== "done") await page.waitForTimeout(250);
   }
   check("tour", "state saved on server", state["main-manager"] === "skipped" && state["page-reorder"] === "done", JSON.stringify(state));
@@ -2176,7 +2187,7 @@ await apiCall(adminToken, "POST", "/auth/", { username: operatorName, email: `${
 await session("operator", operatorName, "Operator2026", async page => {
   await page.waitForSelector("[data-testid=my-tasks-page]");
   check("operator", "lands on the task queue", page.url().endsWith("/app/my-tasks"), page.url());
-  const token = await page.evaluate(() => localStorage.getItem("access_token"));
+  const token = await sessionBearer(page);
   const blocked = await page.evaluate(async t => (await fetch("/orders/", { headers: { Authorization: `Bearer ${t}` } })).status, token);
   check("operator", "backend rejects orders", blocked === 403, String(blocked));
   const line = operatorList.lines[0];
@@ -2519,7 +2530,7 @@ await apiCall(adminToken, "POST", "/auth/", { username: fleetName, email: `${fle
 await session("fleet", fleetName, "Fleet2026xx", async page => {
   await page.waitForSelector("[data-testid=map-list]");
   check("fleet", "lands on the dispatch board", page.url().endsWith("/app/map"), page.url());
-  const token = await page.evaluate(() => localStorage.getItem("access_token"));
+  const token = await sessionBearer(page);
   const read = path => page.evaluate(async ([p, t]) => { const r = await fetch(p, { headers: { Authorization: `Bearer ${t}` } }); return { status: r.status, body: r.ok ? await r.json() : null }; }, [path, token]);
   check("fleet", "backend rejects users and finance", (await read("/users/")).status === 403 && (await read("/reports/finance")).status === 403);
   const orders = (await read("/orders/?limit=5")).body;

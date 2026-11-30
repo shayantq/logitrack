@@ -1,8 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
-import { ArrowLeft, LockKeyhole, UserRound } from "lucide-react";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { ArrowLeft, Fingerprint, LockKeyhole, UserRound } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { homePathFor, MfaRequiredError, useAuth } from "@/auth/AuthContext";
+import { supportsPasskeys } from "@/auth/passkeys";
 import { api, errorMessage, unwrap } from "@/api/client";
 import { BRAND } from "@/brand";
 import { Logo, ThemeToggle } from "@/ui/brand";
@@ -63,19 +64,23 @@ export function AuthLayout({ children }: { children: ReactNode }) {
 }
 
 export default function LoginPage() {
-  const { me, login } = useAuth();
+  const { me, login, loginWithPasskey, loading } = useAuth();
   const navigate = useNavigate();
+  const { state } = useLocation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
   // ورود دومرحله‌ای: بعد از رمز درست، کد شش‌رقمی برنامه احراز هویت
   const [mfa, setMfa] = useState(false);
+  const [passkeyAvailable, setPasskeyAvailable] = useState(false);
+  const [usingPasskey, setUsingPasskey] = useState(false);
   const [otp, setOtp] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   // لینک «فراموشی رمز» فقط وقتی پیامک یا ایمیل خودکار فعال است
   const { data: reset } = useQuery({ queryKey: ["password-reset-channels"], queryFn: () => unwrap(api.GET("/auth/password-reset")), staleTime: 300_000 });
 
+  if (loading) return <AuthLayout><p className="text-sm text-muted" role="status">در حال بررسی نشست…</p></AuthLayout>;
   if (me) return <Navigate to={homePathFor(me)} replace />;
 
   async function onSubmit(e: FormEvent) {
@@ -90,6 +95,7 @@ export default function LoginPage() {
         // بار اول فقط فیلد کد باز می‌شود؛ خطا وقتی نشان داده می‌شود که کد واردشده نادرست بوده
         if (mfa) setError(errorMessage(err));
         setMfa(true);
+        setPasskeyAvailable(err.passkeyAvailable);
         setOtp("");
         return;
       }
@@ -99,21 +105,46 @@ export default function LoginPage() {
     }
   }
 
+  function resetSecondFactor() {
+    setMfa(false);
+    setOtp("");
+    setPasskeyAvailable(false);
+    setError(null);
+  }
+
+  async function usePasskey() {
+    setError(null);
+    setUsingPasskey(true);
+    try {
+      const user = await loginWithPasskey(username.trim(), password, remember);
+      navigate(homePathFor(user), { replace: true });
+    } catch (error) {
+      setError(errorMessage(error));
+    } finally {
+      setUsingPasskey(false);
+    }
+  }
+
   return (
     <AuthLayout>
       <h1 className="text-3xl font-extrabold tracking-tight">ورود به پنل</h1>
       <p className="mt-2 text-sm text-muted">با نام کاربری و رمزی که مدیر سازمان برایتان ساخته وارد شوید.</p>
+      {state?.mfaActivated === true && (
+        <p className="mt-4 rounded-xl bg-success-soft px-4 py-3 text-sm leading-6 text-success" role="status">
+          ورود دومرحله‌ای فعال شد. دوباره وارد شوید و کد شش‌رقمی تازه را از برنامه احراز هویت بگیرید.
+        </p>
+      )}
       <form onSubmit={onSubmit} className="mt-8 space-y-5" autoComplete="on">
         <Field label="نام کاربری">
           <div className="relative">
             <UserRound className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted" />
-            <Input id="username" className="ltr pr-10" value={username} autoFocus required autoComplete="username" onChange={e => setUsername(e.target.value)} />
+            <Input id="username" className="ltr pr-10" value={username} autoFocus required autoComplete="username" disabled={submitting || usingPasskey} onChange={e => { setUsername(e.target.value); resetSecondFactor(); }} />
           </div>
         </Field>
         <Field label="رمز عبور" hint={(reset?.sms || reset?.email) ? undefined : "اگر رمز را فراموش کرده‌اید، از ادمین سازمان بخواهید آن را بازنشانی کند."}>
           <div className="relative">
             <LockKeyhole className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted" />
-            <Input id="password" type="password" className="ltr pr-10" value={password} required autoComplete="current-password" onChange={e => setPassword(e.target.value)} />
+            <Input id="password" type="password" className="ltr pr-10" value={password} required autoComplete="current-password" disabled={submitting || usingPasskey} onChange={e => { setPassword(e.target.value); resetSecondFactor(); }} />
           </div>
         </Field>
         {(reset?.sms || reset?.email) && (
@@ -133,7 +164,11 @@ export default function LoginPage() {
           <span>مرا به خاطر بسپار<span className="mt-0.5 block text-xs text-muted">روی دستگاه شخصی؛ روی رایانه مشترک تیک نزنید.</span></span>
         </label>
         {error && <div className="rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger" data-testid="login-error">{error}</div>}
-        <Button type="submit" size="lg" className="w-full" loading={submitting}>ورود <ArrowLeft className="size-4" /></Button>
+        <Button type="submit" size="lg" className="w-full" loading={submitting} disabled={usingPasskey}>ورود <ArrowLeft className="size-4" /></Button>
+        {mfa && passkeyAvailable && supportsPasskeys() && (
+          <Button type="button" variant="secondary" size="lg" className="w-full" icon={<Fingerprint className="size-4" />}
+            loading={usingPasskey} disabled={submitting} onClick={usePasskey} data-testid="login-passkey">ادامه با Passkey</Button>
+        )}
       </form>
       <p className="mt-8 text-center text-sm text-muted">
         هنوز سازمانتان در {BRAND.nameFa} نیست؟ <RequestAccessLink to="/request" className="font-semibold text-brand hover:underline">درخواست استفاده بدهید</RequestAccessLink>

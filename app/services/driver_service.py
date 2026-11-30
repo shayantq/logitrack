@@ -15,17 +15,16 @@ import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core import storage
 from app.core.security import bcrypt_context
-from app.core.tenancy import SKIP_TENANT_FILTER
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_tenant
 from app.models import DriverDocument, DriverInvite, DriverProfile, Organization, User, Vehicle
 from app.schemas.driver import (
     CAR_PLATE, DriverApplicationUpdate, DriverInviteCreate, DriverSignupRequest,
 )
-from app.services import notification_service
+from app.services import driver_document_service, notification_service, user_service
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -73,9 +72,11 @@ def invite_dict(invite: DriverInvite) -> dict:
 
 def create_invite(db: Session, user: User, data: DriverInviteCreate) -> dict:
     _require_org_admin(user)
-    code = "".join(secrets.choice(_ALPHABET) for _ in range(8))
-    while db.query(DriverInvite).filter(DriverInvite.code == code).execution_options(**SKIP_TENANT_FILTER).first():
+    while True:
         code = "".join(secrets.choice(_ALPHABET) for _ in range(8))
+        with lookup_scope(db, "driver_invites_code", code):
+            if not db.query(DriverInvite.id).filter(DriverInvite.code == code).execution_options(**SKIP_TENANT_FILTER).first():
+                break
     invite = DriverInvite(
         code=code, label=data.label or None, created_by_id=user.id, max_uses=data.max_uses,
         expires_at=_now() + timedelta(days=data.expires_in_days) if data.expires_in_days else None,
@@ -102,10 +103,14 @@ def set_invite_active(db: Session, user: User, invite_id: int, active: bool) -> 
 
 def _usable_invite(db: Session, code: str) -> tuple[DriverInvite, Organization]:
     """دعوت معتبر + سازمانش (درخواست عمومی است و سازمان جاری ندارد)."""
-    invite = db.query(DriverInvite).filter(DriverInvite.code == code.strip().upper()) \
-        .execution_options(**SKIP_TENANT_FILTER).first()
-    org = db.get(Organization, invite.organization_id) if invite else None
-    if invite is None or org is None:
+    normalized = code.strip().upper()
+    with lookup_scope(db, "driver_invites_code", normalized):
+        invite = db.query(DriverInvite).filter(DriverInvite.code == normalized).execution_options(**SKIP_TENANT_FILTER).first()
+    if invite is None:
+        raise NotFoundError("لینک دعوت معتبر نیست.")
+    set_tenant(db, invite.organization_id)
+    org = db.get(Organization, invite.organization_id)
+    if org is None:
         raise NotFoundError("لینک دعوت معتبر نیست.")
     if not org.is_active or not _is_usable(invite):
         raise ConflictError("این لینک دعوت منقضی یا غیرفعال شده است؛ از سازمان لینک جدید بگیرید.")
@@ -122,10 +127,7 @@ def signup(db: Session, code: str, data: DriverSignupRequest) -> User:
     invite, org = _usable_invite(db, code)
     from app.services import platform_service
     platform_service.ensure_capacity(db, org.id, "drivers")
-    duplicate = db.query(User).filter(or_(
-        User.username == data.username, *( [User.email == data.email] if data.email else [] ),
-    )).execution_options(**SKIP_TENANT_FILTER).first()
-    if duplicate:
+    if user_service.identity_exists(db, data.username, data.email):
         raise ConflictError("این نام کاربری یا ایمیل قبلاً ثبت شده است.")
 
     user = User(
@@ -166,8 +168,9 @@ def required_documents(vehicle_type: str | None) -> list[str]:
     return docs
 
 
-def _documents(db: Session, driver_id: int) -> list[DriverDocument]:
-    return db.query(DriverDocument).filter(DriverDocument.user_id == driver_id).order_by(DriverDocument.id).all()
+def _documents(db: Session, driver: User, now: datetime, *, lock: bool = False) -> list[DriverDocument]:
+    query = driver_document_service.available_documents(db, driver.organization_id, driver.id, now).order_by(DriverDocument.id)
+    return (query.with_for_update() if lock else query).all()
 
 
 def _missing(profile: DriverProfile, documents: list[DriverDocument]) -> list[str]:
@@ -181,7 +184,7 @@ def _missing(profile: DriverProfile, documents: list[DriverDocument]) -> list[st
 
 def application_dict(db: Session, driver: User, profile: DriverProfile | None = None) -> dict:
     profile = profile or _profile_of(db, driver)
-    documents = _documents(db, driver.id)
+    documents = _documents(db, driver, _now())
     data = {c: getattr(profile, c) for c in (
         "first_name", "last_name", "national_code", "birth_date", "mobile", "province", "city", "address",
         "postal_code", "vehicle_type", "vehicle_model", "vehicle_color", "license_plate", "max_weight_kg",
@@ -198,7 +201,10 @@ def application_dict(db: Session, driver: User, profile: DriverProfile | None = 
     return data
 
 
-def _ensure_editable(driver: User) -> None:
+def _ensure_editable(db: Session, driver: User) -> None:
+    _driver(db, driver.id, lock=True)
+    if not driver.is_active:
+        raise ForbiddenError("حساب کاربری شما غیرفعال شده است.")
     if driver.driver_status not in ("incomplete", "rejected"):
         raise ConflictError("پرونده شما ارسال شده و تا پایان بررسی قابل ویرایش نیست."
                             if driver.driver_status == "submitted" else "پرونده شما تأیید شده است.")
@@ -213,7 +219,7 @@ def get_my_application(db: Session, user: User) -> dict:
 
 def update_my_application(db: Session, user: User, data: DriverApplicationUpdate) -> dict:
     _require_driver(user)
-    _ensure_editable(user)
+    _ensure_editable(db, user)
     profile = _profile_of(db, user)
     for key, value in data.model_dump(exclude_unset=True).items():
         setattr(profile, key, value)
@@ -223,7 +229,7 @@ def update_my_application(db: Session, user: User, data: DriverApplicationUpdate
 
 def upload_document(db: Session, user: User, kind: str, data: bytes) -> dict:
     _require_driver(user)
-    _ensure_editable(user)
+    _ensure_editable(db, user)
     if not data:
         raise ConflictError("فایل خالی است.")
     limit = MAX_VIDEO_BYTES if kind == "video" else MAX_IMAGE_BYTES
@@ -238,18 +244,30 @@ def upload_document(db: Session, user: User, kind: str, data: bytes) -> dict:
         if seconds is not None and seconds > MAX_VIDEO_SECONDS + 0.5:
             raise ConflictError(f"ویدیو باید حداکثر {MAX_VIDEO_SECONDS} ثانیه باشد (این ویدیو حدود {round(seconds)} ثانیه است).")
 
-    # نام تصادفی: آدرس قابل حدس نیست و نسخه قبلی در کش مرورگر نمی‌ماند
-    path = f"drivers/{user.organization_id}/{user.id}/{kind}-{secrets.token_hex(6)}.{ext}"
-    storage.save(path, data)
-    document = db.query(DriverDocument).filter(DriverDocument.user_id == user.id, DriverDocument.kind == kind).first()
+    document = db.query(DriverDocument).filter(
+        DriverDocument.organization_id == user.organization_id,
+        DriverDocument.user_id == user.id, DriverDocument.kind == kind,
+    ).with_for_update().first()
+    now = _now()
     old_path = document.file_path if document else None
+    if document and document.expires_at is not None and document.expires_at <= now:
+        try:
+            driver_document_service.remove_expired_file(db, document)
+        except (OSError, storage.InvalidFileError):
+            raise ConflictError("حذف مدرک قبلی هنوز کامل نشده است. کمی بعد دوباره تلاش کنید.") from None
+        old_path = None
     if document is None:
         document = DriverDocument(user_id=user.id, kind=kind)
         db.add(document)
+    path = f"drivers/{user.organization_id}/{user.id}/{kind}-{secrets.token_hex(6)}.{ext}"
     document.file_path = path
     document.content_type = storage.MEDIA_TYPES[ext]
     document.size_bytes = len(data)
-    document.uploaded_at = _now()
+    document.uploaded_at = now
+    document.expires_at = (now + driver_document_service.RETENTION
+                           if kind in driver_document_service.IDENTITY_KINDS and user.driver_status == "rejected" else None)
+    db.flush()
+    storage.save(path, data)
     db.commit()
     storage.delete(old_path)
     return application_dict(db, user)
@@ -257,9 +275,10 @@ def upload_document(db: Session, user: User, kind: str, data: bytes) -> dict:
 
 def submit_my_application(db: Session, user: User) -> dict:
     _require_driver(user)
-    _ensure_editable(user)
+    _ensure_editable(db, user)
     profile = _profile_of(db, user)
-    missing = _missing(profile, _documents(db, user.id))
+    now = _now()
+    missing = _missing(profile, _documents(db, user, now, lock=True))
     if missing:
         raise ConflictError("پرونده کامل نیست؛ همه مراحل و مدارک لازم را تکمیل کنید.")
 
@@ -281,8 +300,9 @@ def submit_my_application(db: Session, user: User) -> dict:
 
     user.driver_status = "submitted"
     user.full_name = f"{profile.first_name} {profile.last_name}"
-    profile.submitted_at = _now()
+    profile.submitted_at = now
     profile.rejection_reason = None
+    driver_document_service.cancel_expiry(db, user, now)
     notification_service.driver_application(db, user, profile)
     db.commit()
     return application_dict(db, user, profile)
@@ -291,8 +311,9 @@ def submit_my_application(db: Session, user: User) -> dict:
 # ---------------------------------------------------------------------------
 # بررسی توسط ادمین سازمان
 # ---------------------------------------------------------------------------
-def _driver(db: Session, driver_id: int) -> User:
-    driver = db.query(User).filter(User.id == driver_id, User.role == "driver").first()
+def _driver(db: Session, driver_id: int, *, lock: bool = False) -> User:
+    query = db.query(User).filter(User.id == driver_id, User.role == "driver")
+    driver = (query.populate_existing().with_for_update() if lock else query).first()
     if driver is None:
         raise NotFoundError("راننده یافت نشد.")
     return driver
@@ -318,10 +339,13 @@ def get_application(db: Session, user: User, driver_id: int) -> dict:
 def approve(db: Session, user: User, driver_id: int) -> dict:
     """تأیید پرونده: راننده فعال می‌شود و خودرویش از روی پرونده در ناوگان ساخته می‌شود."""
     _require_org_admin(user)
-    driver = _driver(db, driver_id)
+    driver = _driver(db, driver_id, lock=True)
     if driver.driver_status != "submitted":
         raise ConflictError("فقط پرونده‌های ارسال‌شده قابل تأیید هستند.")
     profile = _profile_of(db, driver)
+    now = _now()
+    if _missing(profile, _documents(db, driver, now, lock=True)):
+        raise ConflictError("پرونده مدارک معتبر یا اطلاعات کافی ندارد. برای تکمیل مدارک، پرونده را به راننده برگردانید.")
 
     if profile.vehicle_id is None:
         if db.query(Vehicle).filter(Vehicle.license_plate == profile.license_plate).first():
@@ -337,7 +361,7 @@ def approve(db: Session, user: User, driver_id: int) -> dict:
     driver.driver_status = "approved"
     driver.city = profile.city
     driver.full_name = f"{profile.first_name} {profile.last_name}"
-    profile.reviewed_at = _now()
+    profile.reviewed_at = now
     profile.reviewed_by_id = user.id
     profile.rejection_reason = None
     notification_service.application_result(db, driver, True, None, user)
@@ -347,7 +371,7 @@ def approve(db: Session, user: User, driver_id: int) -> dict:
 
 def reject(db: Session, user: User, driver_id: int, reason: str) -> dict:
     _require_org_admin(user)
-    driver = _driver(db, driver_id)
+    driver = _driver(db, driver_id, lock=True)
     if driver.driver_status != "submitted":
         raise ConflictError("فقط پرونده‌های ارسال‌شده قابل رد هستند.")
     profile = _profile_of(db, driver)
@@ -355,6 +379,7 @@ def reject(db: Session, user: User, driver_id: int, reason: str) -> dict:
     profile.rejection_reason = reason
     profile.reviewed_at = _now()
     profile.reviewed_by_id = user.id
+    driver_document_service.schedule_expiry(db, driver, profile.reviewed_at)
     notification_service.application_result(db, driver, False, reason, user)
     db.commit()
     return application_dict(db, driver, profile)
@@ -365,9 +390,11 @@ def document_file(db: Session, viewer: User, driver_id: int, kind: str):
     (مسیر، media type) فایل یک مدرک. فقط خود راننده یا ادمین «همان سازمان»
     (فیلتر سازمان روی کوئری، رکورد سازمان دیگر را اصلاً پیدا نمی‌کند).
     """
-    if not (viewer.role == "org_admin" or (viewer.role == "driver" and viewer.id == driver_id)):
+    if viewer.organization_id is None or not (viewer.role == "org_admin" or (viewer.role == "driver" and viewer.id == driver_id)):
         raise ForbiddenError("مدارک رانندگان فقط برای ادمین سازمان قابل مشاهده است.")
-    document = db.query(DriverDocument).filter(DriverDocument.user_id == driver_id, DriverDocument.kind == kind).first()
+    document = driver_document_service.available_documents(db, viewer.organization_id, driver_id, _now()).filter(
+        DriverDocument.kind == kind,
+    ).first()
     path = storage.path_of(document.file_path) if document else None
     if path is None:
         raise NotFoundError("این مدرک بارگذاری نشده است.")

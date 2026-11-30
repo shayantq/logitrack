@@ -143,7 +143,8 @@ function ScrollManager() {
 const fade = (page: ReactNode) => <div className="page-fade">{page}</div>;
 
 function HomeRedirect() {
-  const { me } = useAuth();
+  const { me, loading } = useAuth();
+  if (loading) return <PageLoader />;
   return <Navigate to={me ? homePathFor(me) : "/app/login"} replace />;
 }
 

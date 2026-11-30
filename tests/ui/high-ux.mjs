@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
+import { waitForPageCondition } from "./wait-for-page-condition.mjs";
 
 const BASE = process.argv[2];
 assert(BASE && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(BASE), "Use a local isolated test stack");
@@ -20,13 +21,15 @@ const errors = [];
 let debugPage;
 async function context(options = {}) {
   const ctx = await browser.newContext({ locale: "fa-IR", timezoneId: "Asia/Tehran", viewport: { width: 1440, height: 1000 }, ...options });
-  await ctx.addInitScript(t => { localStorage.setItem("access_token", t); localStorage.setItem("tours-off", "1"); }, token);
+  const login = await ctx.request.post(`${BASE}/auth/token`, { form: { username: "qazvin_admin", password: "admin123" } });
+  assert.equal(login.status(), 200);
+  await ctx.addInitScript(() => localStorage.setItem("tours-off", "1"));
   const page = await ctx.newPage();
   debugPage = page;
   page.on("pageerror", e => errors.push(e.message));
   return { ctx, page };
 }
-const waitTable = page => page.waitForFunction(() => document.querySelector("[data-testid=orders-table] tbody tr") && !document.querySelector("[data-testid=orders-count]")?.textContent?.includes("در حال"));
+const waitTable = page => waitForPageCondition(page, () => document.querySelector("[data-testid=orders-table] tbody tr") && !document.querySelector("[data-testid=orders-count]")?.textContent?.includes("در حال"));
 async function choose(page, selector, value) {
   const trigger = page.locator(selector);
   await trigger.click();
@@ -64,7 +67,7 @@ try {
   const activeId = await combo.getAttribute("aria-activedescendant");
   assert(activeId && await page.locator(`[id="${activeId}"][role=option]`).count() === 1);
   await combo.fill("گزینه ناموجود ۱۲۳");
-  await page.waitForFunction(() => !document.querySelector("[data-testid=search-status-list] input")?.getAttribute("aria-activedescendant"));
+  await waitForPageCondition(page, () => !document.querySelector("[data-testid=search-status-list] input")?.getAttribute("aria-activedescendant"));
   await page.keyboard.press("Enter");
   assert.equal(await status.getAttribute("data-value"), "");
   await page.keyboard.press("Escape");
@@ -162,7 +165,7 @@ try {
   delayNext = true;
   await page.getByRole("button", { name: "صفحه بعد", exact: true }).click();
   await page.waitForURL(/page=2/);
-  await page.waitForFunction(() => document.querySelector("[data-testid=orders-select-all]")?.disabled);
+  await waitForPageCondition(page, () => document.querySelector("[data-testid=orders-select-all]")?.disabled);
   assert.equal(await page.locator("[data-testid=orders-bulk-bar]").count(), 0);
   await blockedRequest; unlock(); await waitTable(page);
   assert((await page.locator("[data-testid=orders-table]").textContent()).includes("LT-UX000200"));

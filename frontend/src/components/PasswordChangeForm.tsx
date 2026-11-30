@@ -4,7 +4,8 @@
  */
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, errorMessage, tokenStore, unwrap } from "@/api/client";
+import { api, ApiError, errorMessage, unwrap } from "@/api/client";
+import { acceptSession, accessTokenForRequest, sessionRequest, tokenStore } from "@/auth/session";
 import { useToast } from "@/components/Toast";
 import { Button, Field, Input, cn } from "@/ui/primitives";
 
@@ -15,9 +16,22 @@ export function PasswordChangeForm({ onDone, columns = 1, submitLabel = "تغی�
   const queryClient = useQueryClient();
   const [form, setForm] = useState({ old_password: "", new_password: "", repeat: "" });
   const change = useMutation({
-    mutationFn: () => unwrap(api.PUT("/users/me/password", { body: { old_password: form.old_password, new_password: form.new_password } })),
-    onSuccess: async res => {
-      tokenStore.set(res.access_token);
+    mutationFn: async () => {
+      const attempt = tokenStore.revision();
+      const token = await accessTokenForRequest();
+      return sessionRequest(async () => {
+        if (!token || attempt !== tokenStore.revision()) throw new ApiError("نشست مرورگر عوض شد. دوباره وارد شوید.", 401);
+        const res = await unwrap(api.PUT("/users/me/password", {
+          headers: { Authorization: `Bearer ${token}` },
+          body: { old_password: form.old_password, new_password: form.new_password },
+        }));
+        if (attempt !== tokenStore.revision()) return false;
+        acceptSession(res.access_token);
+        return true;
+      });
+    },
+    onSuccess: async updated => {
+      if (!updated) return;
       await queryClient.invalidateQueries({ queryKey: ["me"] });
       toast.success("رمز عبور تغییر کرد.");
       setForm({ old_password: "", new_password: "", repeat: "" });

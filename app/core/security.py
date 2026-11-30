@@ -16,6 +16,8 @@ from dotenv import load_dotenv
 from jose import jwt
 from passlib.context import CryptContext
 
+from app.core.totp_storage import key_is_configured
+
 load_dotenv()
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,7 @@ def insecure_settings() -> list[tuple[str, bool]]:
         ("SECRET_KEY تنظیم شده", bool(key)),
         (f"SECRET_KEY حداقل {MIN_SECRET_LENGTH} نویسه", len(key) >= MIN_SECRET_LENGTH),
         ("SECRET_KEY مقدار نمونه نیست", key.lower() not in PLACEHOLDER_SECRETS and not key.lower().startswith("change-me")),
+        ("TOTP_ENCRYPTION_KEY یک کلید ۳۲ بایتی معتبر است", key_is_configured()),
     ]
     for name in ("DATABASE_URL", "MIGRATION_DATABASE_URL", "DEMO_DATABASE_URL"):
         url = os.getenv(name, "").strip()
@@ -79,7 +82,8 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
 bcrypt_context = CryptContext(schemes=['bcrypt'], deprecated='auto')
 
 
-def create_access_token(username: str, user_id: int, expiry_time: timedelta, token_version: int = 0) -> str:
+def create_access_token(username: str, user_id: int, expiry_time: timedelta, token_version: int = 0,
+                        *, session_family: str | None = None) -> str:
     """tv = نسخه توکن کاربر؛ با بازنشانی رمز یا غیرفعال‌سازی زیاد می‌شود و توکن‌های قدیمی باطل می‌شوند."""
     expires = datetime.now(timezone.utc) + expiry_time
     encode = {
@@ -88,4 +92,6 @@ def create_access_token(username: str, user_id: int, expiry_time: timedelta, tok
         'exp': expires,
         'tv': token_version,
     }
+    if session_family is not None:
+        encode['sid'] = session_family
     return jwt.encode(encode, SECRET_KEY, algorithm=ALGORITHM)

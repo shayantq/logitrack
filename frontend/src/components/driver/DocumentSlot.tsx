@@ -15,16 +15,27 @@ const fa = (n: number) => n.toLocaleString("fa-IR", { maximumFractionDigits: 1 }
 
 /** فایل مدرک به‌صورت blob URL (با توکن؛ فایل‌ها آدرس عمومی ندارند) */
 export function useDocumentUrl(url: string, doc?: Doc | null) {
-  return useQuery({
+  const enabled = Boolean(doc);
+  const { data: blob } = useQuery({
     queryKey: ["driver-doc", url, doc?.uploaded_at],
-    queryFn: async () => {
-      const res = await authFetch(url);
-      if (!res.ok) return null;
-      return URL.createObjectURL(await res.blob());
+    queryFn: async ({ signal }) => {
+      const res = await authFetch(url, { cache: "no-store", signal });
+      return res.ok ? res.blob() : null;
     },
-    enabled: !!doc,
-    staleTime: Infinity,
-  }).data ?? null;
+    enabled,
+    gcTime: 0,
+  });
+  const [preview, setPreview] = useState<{ blob: Blob; url: string } | null>(null);
+  useEffect(() => {
+    if (!enabled || !blob) {
+      setPreview(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(blob);
+    setPreview({ blob, url: objectUrl });
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [blob, enabled]);
+  return enabled && preview && preview.blob === blob ? preview.url : null;
 }
 
 /** حجم و مدت را قبل از آپلود بررسی می‌کند تا راننده منتظر آپلود بی‌نتیجه نماند */

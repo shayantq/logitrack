@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.iran import latin_digits
 from app.core.rate_limit import RateLimiter
-from app.core.tenancy import SKIP_TENANT_FILTER, set_tenant
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_tenant
 from app.models import Customer, DriverRating, Order, OrderStatusHistory, Organization, User, Vehicle
 from app.models_productivity import DeliveryAttempt
 from app.services import commission_service, customer_request_service, exception_service, route_service
@@ -96,9 +96,14 @@ def _public_route(db: Session, order: Order) -> dict | None:
     return {key: info[key] for key in ("available", "total_km", "points", "progress", "checkpoints")}
 
 
-def track(db: Session, code: str, phone_last4: str | None = None) -> dict:
+def order_by_tracking(db: Session, code: str) -> Order | None:
     code = latin_digits(code.strip()).upper()
-    order = db.query(Order).filter(Order.tracking_code == code).execution_options(**SKIP_TENANT_FILTER).first()
+    with lookup_scope(db, "order_tracking", code):
+        return db.query(Order).filter(Order.tracking_code == code).execution_options(**SKIP_TENANT_FILTER).first()
+
+
+def track(db: Session, code: str, phone_last4: str | None = None) -> dict:
+    order = order_by_tracking(db, code)
     if order is None:
         raise NotFoundError("سفارشی با این کد پیگیری یافت نشد. کد را دوباره بررسی کنید.")
     set_tenant(db, order.organization_id)

@@ -4,22 +4,21 @@
 - راننده (/driver-onboarding): تکمیل پرونده، آپلود مدارک، ارسال برای بررسی
 - ادمین سازمان (/drivers): لینک‌های دعوت، بررسی پرونده‌ها، تأیید/رد، مشاهده مدارک
 """
-from datetime import timedelta
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 
 from app.core.rate_limit import driver_signup_limiter
-from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token
+from app.core.tenancy import set_principal
 from app.database import db_dependency
-from app.dependencies import require_role, user_dependency
+from app.dependencies import require_role
 from app.models import RoleEnum, User
 from app.schemas.driver import (
     DocumentKind, DriverApplicationResponse, DriverApplicationUpdate, DriverInviteCreate, DriverInvitePublic,
     DriverInviteResponse, DriverInviteUpdate, DriverRejectRequest, DriverSignupRequest, DriverSignupResponse,
 )
-from app.services import driver_service
+from app.services import driver_service, session_service
 from app.services.exceptions import DomainError
 from app.services import audit_service
 
@@ -37,8 +36,7 @@ def _call(fn, *args):
 
 def _file(path_and_type):
     path, media_type = path_and_type
-    # private: فقط مرورگر همان کاربر کش کند، نه پراکسی‌های میانی
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+    return FileResponse(path, media_type=media_type)
 
 
 # ---------------------------------------------------------------------------
@@ -54,13 +52,16 @@ def invite_info(code: str, db: db_dependency):
 
 @public_router.post("/{code}", response_model=DriverSignupResponse, status_code=201,
                     summary="📝 ساخت حساب راننده با لینک دعوت (خروجی: توکن ورود)")
-def signup(code: str, data: DriverSignupRequest, request: Request, db: db_dependency):
+def signup(code: str, data: DriverSignupRequest, request: Request, response: Response, db: db_dependency):
     client_ip = request.client.host if request.client else "unknown"
     if not driver_signup_limiter.allow(client_ip):
         raise HTTPException(status_code=429, detail="تعداد ثبت‌نام‌ها زیاد است؛ لطفاً یک ساعت دیگر تلاش کنید.")
     user = _call(driver_service.signup, db, code, data)
-    token = create_access_token(user.username, user.id, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
-    return {"access_token": token, "token_type": "bearer"}
+    set_principal(db, user.id, user.organization_id)
+    issued = session_service.start(db, user, False, user.token_version)
+    session_service.set_cookie(request, response, issued)
+    response.headers["Cache-Control"] = "no-store"
+    return session_service.access_payload(issued)
 
 
 # ---------------------------------------------------------------------------
@@ -155,11 +156,10 @@ def reject(data: DriverRejectRequest, db: db_dependency, driver_id: int = Path(g
 
 
 @admin_router.get("/{driver_id}/documents/{kind}", summary="📎 مشاهده مدرک راننده (فقط ادمین همان سازمان)")
-def driver_document(kind: DocumentKind, db: db_dependency, user: user_dependency, driver_id: int = Path(gt=0)):
+def driver_document(kind: DocumentKind, db: db_dependency, driver_id: int = Path(gt=0), user=Depends(org_admin)):
     response = _file(_call(driver_service.document_file, db, user, driver_id, kind))
-    # مشاهده مدرک هویتی راننده توسط شخص دیگر در گزارش فعالیت می‌ماند (خود فایل یا محتوایش نه)
-    if user.id != driver_id:
-        driver = db.get(User, driver_id)
-        audit_service.record(db, user, "driver.document_view", f"مدرک «{kind}» راننده «{driver.full_name or driver.username}» مشاهده شد",
-                             target=driver, details={"kind": kind})
+    driver = db.get(User, driver_id)
+    audit_service.log(db, user, "driver.document_view", f"مدرک «{kind}» راننده «{driver.full_name or driver.username}» مشاهده شد",
+                      target=driver, details={"kind": kind})
+    db.commit()
     return response

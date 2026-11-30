@@ -11,16 +11,19 @@ import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.core import storage, totp
+from app.core import storage, totp, totp_storage
 from app.core.iran import fa_digits, latin_digits
-from app.models import AuditLog, DriverDocument, PasswordReset, Order, OrderStatusHistory, StockMovement, User, Vehicle, Warehouse
+from app.models import (
+    AuditLog, DriverDocument, PasskeyChallenge, PasskeyCredential, PasswordReset,
+    Order, OrderStatusHistory, StockMovement, User, Vehicle, Warehouse,
+)
 from app.core.security import SECRET_KEY, bcrypt_context
-from app.core.tenancy import SKIP_TENANT_FILTER
+from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_principal
 from app.schemas.user import CreateUserRequest
-from app.services import audit_service, messaging
+from app.services import audit_service, driver_document_service, messaging
 from app.services.exceptions import ConflictError, DomainError, ForbiddenError, NotFoundError
 
 LOCK_AFTER = 5                      # تلاش ناموفق پشت‌سرهم
@@ -62,6 +65,17 @@ def _other_active_admins(db: Session, target: User) -> int:
     return db.query(User).filter(User.role == "org_admin", User.is_active.is_(True), User.id != target.id).count()
 
 
+def identity_exists(db: Session, username: str | None, email: str | None, *, exclude_user_id: int | None = None) -> bool:
+    conditions = [column == value for column, value in ((User.username, username), (User.email, email)) if value is not None]
+    if not conditions:
+        return False
+    query = db.query(User.id).filter(or_(*conditions)).execution_options(**SKIP_TENANT_FILTER)
+    if exclude_user_id is not None:
+        query = query.filter(User.id != exclude_user_id)
+    with lookup_scope(db, "user_conflict", username, email):
+        return query.first() is not None
+
+
 def create_user(db: Session, current_user: User, request: CreateUserRequest) -> User:
     if current_user.role != 'org_admin':
         raise ForbiddenError('فقط ادمین می‌تواند کاربر جدید ثبت کند.')
@@ -70,11 +84,7 @@ def create_user(db: Session, current_user: User, request: CreateUserRequest) -> 
 
     # نام کاربری و ایمیل در کل پلتفرم یکتا هستند (ورود فقط با نام کاربری است)،
     # پس بررسی باید بین همه سازمان‌ها انجام شود، نه فقط سازمان جاری
-    existing = db.query(User).filter(or_(
-        User.username == request.username,
-        User.email == request.email
-    )).execution_options(**SKIP_TENANT_FILTER).first()
-    if existing:
+    if identity_exists(db, request.username, request.email):
         raise ConflictError('کاربری با این نام کاربری یا ایمیل قبلاً ثبت شده است.')
 
     if str(getattr(request.role, "value", request.role)) == "warehouse_operator" and request.warehouse_id is None:
@@ -145,8 +155,7 @@ def update_user(db: Session, admin: User, user_id: int, data: dict) -> User:
         changes["role"] = [ROLE_FA.get(_role(target)), ROLE_FA.get(role)]
         target.role = role
     if data.get("email") and data["email"] != target.email:
-        taken = db.query(User).filter(User.email == data["email"], User.id != target.id).execution_options(**SKIP_TENANT_FILTER).first()
-        if taken:
+        if identity_exists(db, None, data["email"], exclude_user_id=target.id):
             raise ConflictError("این ایمیل برای کاربر دیگری ثبت شده است.")
     for field in ("full_name", "email", "mobile", "city"):
         if field in data and (data[field] or None) != getattr(target, field):
@@ -177,7 +186,9 @@ def update_user(db: Session, admin: User, user_id: int, data: dict) -> User:
 
 def set_active(db: Session, admin: User, user_id: int, active: bool) -> User:
     _require_admin(admin)
-    target = _target(db, user_id)
+    target = db.get(User, user_id, populate_existing=True, with_for_update=True)
+    if target is None:
+        raise NotFoundError("کاربر مورد نظر یافت نشد.")
     if target.is_active == active:
         return target
     if not active:
@@ -190,12 +201,15 @@ def set_active(db: Session, admin: User, user_id: int, active: bool) -> User:
             if busy:
                 raise ConflictError(f"این راننده {fa_digits(str(busy))} سفارش در جریان دارد؛ "
                                     "اول سفارش‌ها را به راننده دیگری بدهید یا تمام کنید.")
+            driver_document_service.schedule_expiry(db, target, _now())
         target.is_active = False
         target.token_version = (target.token_version or 0) + 1      # خروج فوری از همه دستگاه‌ها
         audit_service.log(db, admin, "user.deactivate", f"حساب «{_label(target)}» غیرفعال شد", target=target)
     else:
         target.is_active = True
         target.failed_logins, target.locked_until = 0, None
+        if _role(target) == "driver" and target.driver_status != "rejected":
+            driver_document_service.cancel_expiry(db, target, _now())
         audit_service.log(db, admin, "user.activate", f"حساب «{_label(target)}» دوباره فعال شد", target=target)
     db.commit()
     db.refresh(target)
@@ -311,9 +325,14 @@ def _equalize_timing(password: str) -> None:
 class MfaRequired(DomainError):
     """رمز درست است ولی کد ورود دومرحله‌ای لازم است (فرم ورود فیلد کد را نشان می‌دهد)."""
 
+    def __init__(self, message: str, status_code: int, user_id: int | None = None):
+        super().__init__(message, status_code)
+        self.user_id = user_id
+
 
 MFA_REQUIRED = "کد ورود دومرحله‌ای را از برنامه احراز هویت گوشی‌تان وارد کنید."
 MFA_WRONG = "کد ورود دومرحله‌ای درست نیست یا قبلاً استفاده شده؛ کد تازه را وارد کنید."
+SESSION_CHANGED = "نشست شما به پایان رسیده است؛ دوباره وارد شوید."
 
 
 def _count_failure(db: Session, user: User, now: datetime) -> None:
@@ -337,23 +356,22 @@ def _count_failure(db: Session, user: User, now: datetime) -> None:
     db.commit()
 
 
-def authenticate(db: Session, username: str, password: str, otp: str | None = None) -> User:
-    """
-    ورود با قفل موقت: پس از ۵ تلاش ناموفق پشت‌سرهم (رمز یا کد دومرحله‌ای)، ۱۵ دقیقه ورود بسته است (حتی با رمز درست).
-    اگر ورود دومرحله‌ای فعال است، بعد از رمز درست کد شش‌رقمی هم لازم است.
-    """
-    user = db.query(User).filter(User.username == username).execution_options(**SKIP_TENANT_FILTER).first()
-    if user is None:
-        _equalize_timing(password)
-        raise DomainError(GENERIC_LOGIN_ERROR, 401)
-    now = _now()
+def login_account(db: Session, username: str) -> User | None:
+    with lookup_scope(db, "username", username):
+        user = db.query(User).filter(User.username == username).execution_options(**SKIP_TENANT_FILTER).first()
+    if user is not None:
+        set_principal(db, user.id, user.organization_id)
+    return user
+
+
+def check_login_lock(user: User, now: datetime) -> None:
     if user.locked_until and user.locked_until > now:
         minutes = max(1, int((user.locked_until - now).total_seconds() // 60) + 1)
         raise DomainError(f"به دلیل چند تلاش ناموفق، ورود این حساب تا {fa_digits(str(minutes))} دقیقه دیگر بسته است. "
                           "اگر رمز را فراموش کرده‌اید، از ادمین سازمان بخواهید آن را بازنشانی کند.", 429)
-    if not bcrypt_context.verify(password, user.hashed_password):
-        _count_failure(db, user, now)
-        raise DomainError(GENERIC_LOGIN_ERROR, 401)
+
+
+def check_login_account(db: Session, user: User, now: datetime) -> None:
     if user.is_active is False:
         raise DomainError("حساب کاربری شما غیرفعال شده است؛ با ادمین سازمان تماس بگیرید.", 403)
     if user.organization_id is not None and (user.organization is None or not user.organization.is_active):
@@ -362,18 +380,58 @@ def authenticate(db: Session, username: str, password: str, otp: str | None = No
         audit_service.log(db, user, "auth.temp_password_expired", "ورود با رمز موقت منقضی‌شده رد شد")
         db.commit()
         raise DomainError(TEMP_PASSWORD_EXPIRED, 403)
+
+
+def password_login_account(db: Session, username: str, password: str) -> tuple[User, datetime]:
+    user = login_account(db, username)
+    if user is None:
+        _equalize_timing(password)
+        raise DomainError(GENERIC_LOGIN_ERROR, 401)
+    now = _now()
+    check_login_lock(user, now)
+    if not bcrypt_context.verify(password, user.hashed_password):
+        _count_failure(db, user, now)
+        raise DomainError(GENERIC_LOGIN_ERROR, 401)
+    check_login_account(db, user, now)
+    return user, now
+
+
+def complete_login(db: Session, user: User, now: datetime, *, summary: str = "ورود به سامانه") -> None:
+    user.failed_logins, user.locked_until, user.last_login_at = 0, None, now
+    audit_service.log(db, user, "auth.login", summary)
+    db.commit()
+
+
+def _verify_totp(user: User, code: str, last_step: int | None) -> int | None:
+    if not user.totp_secret:
+        return None
+    try:
+        secret = totp_storage.decrypt(user.id, user.totp_secret)
+    except totp_storage.TotpStorageError:
+        raise DomainError("ورود دومرحله‌ای موقتاً در دسترس نیست. با پشتیبانی تماس بگیرید.", 503) from None
+    return totp.verify(secret, latin_digits(code), last_step)
+
+
+def authenticate(db: Session, username: str, password: str, otp: str | None = None) -> tuple[User, int]:
+    user, now = password_login_account(db, username, password)
+    token_version = user.token_version
     if user.totp_enabled_at is not None:
+        passkey_user_id = user.id if _role(user) in PLATFORM_ROLES else None
         if not (otp or "").strip():
-            raise MfaRequired(MFA_REQUIRED, 401)
-        step = totp.verify(user.totp_secret, otp, user.totp_last_step)
+            raise MfaRequired(MFA_REQUIRED, 401, passkey_user_id)
+        step = _verify_totp(user, otp, user.totp_last_step)
         if step is None:
             _count_failure(db, user, now)
-            raise MfaRequired(MFA_WRONG, 401)
-        user.totp_last_step = step
-    user.failed_logins, user.locked_until, user.last_login_at = 0, None, now
-    audit_service.log(db, user, "auth.login", "ورود به سامانه")
-    db.commit()
-    return user
+            raise MfaRequired(MFA_WRONG, 401, passkey_user_id)
+        consumed = db.execute(
+            update(User).where(User.id == user.id, User.token_version == token_version,
+                               or_(User.totp_last_step.is_(None), User.totp_last_step < step))
+            .values(totp_last_step=step)
+        ).rowcount
+        if consumed != 1:
+            raise MfaRequired(MFA_WRONG, 401, passkey_user_id)
+    complete_login(db, user, now)
+    return user, token_version
 
 
 PLATFORM_ROLES = ("platform_admin", "platform_support")
@@ -385,41 +443,77 @@ def mfa_required(user: User) -> bool:
     return is_production() and _role(user) in PLATFORM_ROLES
 
 
+def lock_account(db: Session, user: User) -> None:
+    token_version = user.token_version
+    db.refresh(user, with_for_update=True)
+    if not user.is_active or user.token_version != token_version:
+        raise DomainError(SESSION_CHANGED, 401)
+
+
 def mfa_setup(db: Session, user: User) -> dict:
+    lock_account(db, user)
     if user.totp_enabled_at is not None:
         raise ConflictError("ورود دومرحله‌ای از قبل فعال است.")
-    user.totp_secret = totp.new_secret()
+    secret = totp.new_secret()
+    try:
+        user.totp_secret = totp_storage.encrypt(user.id, secret)
+    except totp_storage.TotpStorageError:
+        raise DomainError("تنظیمات ورود دومرحله‌ای کامل نیست. با پشتیبانی تماس بگیرید.", 503) from None
+    username = user.username
     db.commit()
-    uri = totp.provisioning_uri(user.totp_secret, user.username)
-    return {"secret": user.totp_secret, "uri": uri, "qr": totp.qr_svg_data_uri(uri)}
+    uri = totp.provisioning_uri(secret, username)
+    return {"secret": secret, "uri": uri, "qr": totp.qr_svg_data_uri(uri)}
 
 
-def mfa_enable(db: Session, user: User, code: str) -> None:
+def mfa_enable(db: Session, user: User, code: str) -> bool:
+    lock_account(db, user)
     if user.totp_enabled_at is not None:
         raise ConflictError("ورود دومرحله‌ای از قبل فعال است.")
     if not user.totp_secret:
         raise ConflictError("اول کد QR را بسازید و در برنامه احراز هویت اسکن کنید.")
-    step = totp.verify(user.totp_secret, code, None)
+    step = _verify_totp(user, code, None)
     if step is None:
         raise ConflictError("کد درست نیست؛ ساعت گوشی را بررسی کنید و کد تازه را وارد کنید.")
     user.totp_enabled_at, user.totp_last_step = _now(), step
+    require_new_login = mfa_required(user)
+    if require_new_login:
+        user.token_version += 1  # نشست‌های پیش از فعال‌سازی نباید به پنل دسترسی بگیرند.
     audit_service.log(db, user, "auth.mfa_enabled", "ورود دومرحله‌ای فعال شد", target=user)
     db.commit()
+    return require_new_login
 
 
 def mfa_disable(db: Session, user: User, password: str, code: str) -> None:
+    lock_account(db, user)
     if user.totp_enabled_at is None:
         raise ConflictError("ورود دومرحله‌ای فعال نیست.")
     if mfa_required(user):
         raise ForbiddenError("برای کارکنان پلتفرم ورود دومرحله‌ای اجباری است و خاموش نمی‌شود.")
     if not bcrypt_context.verify(password or "", user.hashed_password):
         raise ConflictError("رمز عبور درست نیست.")
-    step = totp.verify(user.totp_secret, code, user.totp_last_step)
+    step = _verify_totp(user, code, user.totp_last_step)
     if step is None:
         raise ConflictError(MFA_WRONG)
     user.totp_secret, user.totp_enabled_at, user.totp_last_step = None, None, None
+    if _role(user) in PLATFORM_ROLES:
+        db.execute(delete(PasskeyCredential).where(PasskeyCredential.user_id == user.id))
+        db.execute(delete(PasskeyChallenge).where(PasskeyChallenge.user_id == user.id))
     audit_service.log(db, user, "auth.mfa_disabled", "ورود دومرحله‌ای خاموش شد", target=user)
     db.commit()
+
+
+def reauthenticate_mfa(db: Session, user: User, password: str, code: str, now: datetime) -> None:
+    """Consume a fresh TOTP step under the caller's account lock."""
+    check_login_lock(user, now)
+    if not bcrypt_context.verify(password, user.hashed_password):
+        _count_failure(db, user, now)
+        raise DomainError(GENERIC_LOGIN_ERROR, 401)
+    step = _verify_totp(user, code, user.totp_last_step)
+    if step is None:
+        _count_failure(db, user, now)
+        raise DomainError(MFA_WRONG, 401)
+    user.totp_last_step = step
+    user.failed_logins, user.locked_until = 0, None
 
 
 MAX_TOURS = 50
@@ -439,18 +533,19 @@ def set_tour_state(db: Session, user: User, tour_id: str | None, state: str | No
     return tours
 
 
-def change_own_password(db: Session, user: User, old_password: str, new_password: str) -> User:
+def change_own_password(db: Session, user: User, old_password: str, new_password: str) -> int:
+    lock_account(db, user)
     if not bcrypt_context.verify(old_password, user.hashed_password):
         raise ConflictError("رمز عبور فعلی اشتباه است.")
     if old_password == new_password:
         raise ConflictError("رمز جدید باید با رمز فعلی فرق داشته باشد.")
     user.hashed_password = bcrypt_context.hash(new_password)
     _clear_temporary_password(user)
-    user.token_version = (user.token_version or 0) + 1        # نشست‌های دیگر بسته می‌شوند؛ این نشست توکن تازه می‌گیرد
+    user.token_version += 1  # نشست‌های دیگر بسته می‌شوند.
+    token_version = user.token_version
     audit_service.log(db, user, "auth.password_changed", "رمز عبور خود را تغییر داد")
     db.commit()
-    db.refresh(user)
-    return user
+    return token_version
 
 
 # ---------------------------------------------------------------------------
@@ -476,7 +571,7 @@ def _normalize_mobile(value: str) -> str | None:
     return digits if len(digits) == 11 and digits.startswith("09") else None
 
 
-def _find_reset_user(db: Session, identifier: str) -> User | None:
+def _lock_reset_user(db: Session, identifier: str) -> User | None:
     ident = latin_digits((identifier or "").strip())
     if not ident:
         return None
@@ -484,12 +579,24 @@ def _find_reset_user(db: Session, identifier: str) -> User | None:
     mobile = _normalize_mobile(ident)
     if mobile:
         conditions.append(User.mobile == mobile)
-    users = db.query(User).filter(or_(*conditions)).execution_options(**SKIP_TENANT_FILTER).limit(2).all()
-    return users[0] if len(users) == 1 else None      # شناسه مبهم (مثلاً موبایل مشترک) ← هیچ
+    with lookup_scope(db, "password_reset", ident, mobile):
+        users = db.query(User).filter(or_(*conditions)).execution_options(**SKIP_TENANT_FILTER).limit(2).all()
+    if len(users) != 1:
+        return None
+    user = users[0]
+    set_principal(db, user.id, user.organization_id)
+    # یک قفل مشترک برای صدور کد، شمارش تلاش و تأیید بازیابی همین حساب.
+    return (db.query(User).filter(User.id == user.id, User.is_active.is_not(False), or_(*conditions))
+            .populate_existing().with_for_update().one_or_none())
 
 
 def _reset_hash(user_id: int, code: str) -> str:
     return hmac.new(SECRET_KEY.encode(), f"{user_id}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _invalidate_reset_codes(db: Session, user_id: int, now: datetime) -> None:
+    db.query(PasswordReset).filter(PasswordReset.user_id == user_id, PasswordReset.used_at.is_(None)) \
+        .update({PasswordReset.used_at: now}, synchronize_session=False)
 
 
 def request_password_reset(db: Session, identifier: str) -> None:
@@ -497,8 +604,8 @@ def request_password_reset(db: Session, identifier: str) -> None:
     پاسخ همیشه یکسان است (چه حساب باشد چه نباشد) تا وجود حساب‌ها فاش نشود.
     کد به موبایل کاربر (اگر پیامک فعال است) وگرنه به ایمیلش فرستاده می‌شود.
     """
-    user = _find_reset_user(db, identifier)
-    if user is None or user.is_active is False:
+    user = _lock_reset_user(db, identifier)
+    if user is None:
         return
     if user.mobile and messaging.sms_enabled():
         channel = "sms"
@@ -511,8 +618,7 @@ def request_password_reset(db: Session, identifier: str) -> None:
                                             PasswordReset.created_at > now - timedelta(hours=1)).count()
     if recent >= RESET_MAX_PER_HOUR:
         return
-    db.query(PasswordReset).filter(PasswordReset.user_id == user.id, PasswordReset.used_at.is_(None)) \
-        .update({PasswordReset.used_at: now}, synchronize_session=False)
+    _invalidate_reset_codes(db, user.id, now)
     code = f"{secrets.randbelow(10 ** 6):06d}"
     reset = PasswordReset(user_id=user.id, code_hash=_reset_hash(user.id, code), channel=channel, created_at=now, expires_at=now + RESET_TTL)
     db.add(reset)
@@ -528,33 +634,37 @@ INVALID_RESET = "کد نامعتبر است یا منقضی شده؛ دوبار�
 
 
 def confirm_password_reset(db: Session, identifier: str, code: str, new_password: str) -> None:
-    user = _find_reset_user(db, identifier)
+    user = _lock_reset_user(db, identifier)
+    if user is None:
+        raise ConflictError(INVALID_RESET)
     now = _now()
-    reset = None
-    if user is not None:
-        reset = db.query(PasswordReset).filter(PasswordReset.user_id == user.id, PasswordReset.used_at.is_(None),
-                                               PasswordReset.expires_at > now) \
-            .order_by(PasswordReset.created_at.desc()).first()
+    reset = (db.query(PasswordReset).filter(PasswordReset.user_id == user.id, PasswordReset.used_at.is_(None),
+                                           PasswordReset.expires_at > now)
+             .order_by(PasswordReset.created_at.desc(), PasswordReset.id.desc()).first())
     if reset is None or reset.attempts >= RESET_MAX_ATTEMPTS:
         raise ConflictError(INVALID_RESET)
+    # کارگر ارسال هم می‌تواند یک کد را باطل کند. شرط‌ها در خود UPDATE دوباره سنجیده می‌شوند.
+    current_reset = (update(PasswordReset).where(PasswordReset.id == reset.id, PasswordReset.used_at.is_(None),
+                                                PasswordReset.expires_at > now, PasswordReset.attempts < RESET_MAX_ATTEMPTS)
+                     .execution_options(**SKIP_TENANT_FILTER))
     if not hmac.compare_digest(reset.code_hash, _reset_hash(user.id, latin_digits((code or "").strip()))):
-        # شمارش اتمی تا تلاش‌های هم‌زمان سقف را دور نزنند
-        attempts = db.execute(update(PasswordReset).where(PasswordReset.id == reset.id)
-                              .values(attempts=PasswordReset.attempts + 1).returning(PasswordReset.attempts)
-                              .execution_options(**SKIP_TENANT_FILTER)).scalar_one()
+        attempts = db.execute(current_reset.values(attempts=PasswordReset.attempts + 1)
+                              .returning(PasswordReset.attempts)).scalar_one_or_none()
+        if attempts is None:
+            db.rollback()
+            raise ConflictError(INVALID_RESET)
         db.commit()
         left = RESET_MAX_ATTEMPTS - attempts
         raise ConflictError(f"کد واردشده درست نیست. {fa_digits(str(left))} بار دیگر می‌توانید امتحان کنید." if left > 0
                             else INVALID_RESET)
-    # مصرف یک‌باره و اتمی: از دو درخواست هم‌زمان با همین کد فقط یکی موفق می‌شود
-    consumed = db.execute(update(PasswordReset).where(PasswordReset.id == reset.id, PasswordReset.used_at.is_(None))
-                          .values(used_at=now).execution_options(**SKIP_TENANT_FILTER)).rowcount
+    consumed = db.execute(current_reset.values(used_at=now)).rowcount
     if consumed != 1:
         db.rollback()
         raise ConflictError(INVALID_RESET)
+    _invalidate_reset_codes(db, user.id, now)
     user.hashed_password = bcrypt_context.hash(new_password)
     _clear_temporary_password(user)
     user.token_version = (user.token_version or 0) + 1          # خروج از همه دستگاه‌ها
     user.failed_logins, user.locked_until = 0, None
-    audit_service.log(db, user, "auth.password_reset", "رمز عبور را با کد بازیابی تغییر داد")
+    audit_service.log(db, user, "auth.password_reset", "رمز عبور را با کد بازیابی تغییر داد", target=user)
     db.commit()

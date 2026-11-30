@@ -7,7 +7,9 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, LogOut, ShieldCheck } from "lucide-react";
 import { authFetch, errorMessage } from "@/api/client";
+import { tokenStore } from "@/auth/session";
 import { homePathFor, useAuth } from "@/auth/AuthContext";
+import PasskeySettings from "@/components/PasskeySettings";
 import { Logo, ThemeToggle } from "@/ui/brand";
 import { Button, Card, Field, Input } from "@/ui/primitives";
 
@@ -22,7 +24,7 @@ async function call<T>(url: string, method = "GET", body?: unknown): Promise<T> 
 }
 
 export default function MfaPage() {
-  const { me, logout } = useAuth();
+  const { me, logout, isPlatform } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const status = useQuery({ queryKey: ["mfa-status"], queryFn: () => call<{ enabled: boolean; required: boolean }>("/auth/mfa") });
@@ -44,11 +46,16 @@ export default function MfaPage() {
     e.preventDefault();
     run(async () => {
       await call("/auth/mfa/enable", "POST", { code });
+      if (forced) {
+        tokenStore.clear();
+        queryClient.clear();
+        navigate("/app/login", { replace: true, state: { mfaActivated: true } });
+        return;
+      }
       await queryClient.invalidateQueries({ queryKey: ["me"] });
       await status.refetch();
       setSetup(null);
       setCode("");
-      if (forced) navigate(homePathFor(me), { replace: true });
     });
   };
   const disable = (e: FormEvent) => {
@@ -74,8 +81,7 @@ export default function MfaPage() {
           <h1 className="mt-4 text-2xl font-extrabold tracking-tight">ورود دومرحله‌ای</h1>
           <p className="mt-2 text-sm leading-7 text-muted">
             {forced ? "برای کارکنان پلتفرم که به همه سازمان‌ها دسترسی دارند، ورود دومرحله‌ای اجباری است. " : ""}
-            بعد از رمز عبور، یک کد شش‌رقمی از برنامه‌ای مثل Google Authenticator یا Microsoft Authenticator روی گوشی‌تان هم خواسته می‌شود؛
-            حتی اگر رمز لو برود، بدون گوشی کسی وارد نمی‌شود.
+            بعد از رمز عبور، یک کد شش‌رقمی از برنامه‌ای مثل Google Authenticator یا Microsoft Authenticator خواسته می‌شود.
           </p>
 
           {status.data?.enabled ? (
@@ -106,6 +112,7 @@ export default function MfaPage() {
           )}
           {error && <div className="mt-4 rounded-xl border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">{error}</div>}
         </Card>
+        {isPlatform && status.data?.enabled && <PasskeySettings onRevoked={logout} />}
         {forced
           ? <Button variant="ghost" size="sm" className="mx-auto mt-4" icon={<LogOut className="size-4" />} onClick={logout}>خروج</Button>
           : <Link to={homePathFor(me)} className="mx-auto mt-4 inline-flex items-center gap-1.5 text-sm text-muted hover:text-text"><ArrowRight className="size-4" />بازگشت به پنل</Link>}

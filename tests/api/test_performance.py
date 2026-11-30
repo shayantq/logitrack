@@ -158,7 +158,8 @@ def test_overview_and_leaderboard(env):
     db.add(DriverDocument(user_id=a["drivers"][0].id, kind="selfie", file_path="x.png", content_type="image/png", size_bytes=3))
     db.commit()
     set_tenant(db, None)
-    res = client.get(f"/drivers/{a['drivers'][0].id}/overview", headers=_auth(a["admin"]))
+    overview_url = f"/drivers/{a['drivers'][0].id}/overview"
+    res = client.get(overview_url, headers=_auth(a["admin"]))
     assert res.status_code == 200, res.text
     ov = res.json()
     assert ov["profile"]["documents"][0]["kind"] == "selfie"
@@ -167,6 +168,10 @@ def test_overview_and_leaderboard(env):
     assert any("تحویل موفق دیگر" in n for n in ov["progress"]["needs"])
     assert ov["progress"]["trips_today"] == 3 and ov["today"]["deliveries"] == 3
     assert len(ov["recent_orders"]) == 3 and ov["vehicles"][0]["license_plate"] == "alpha-0"
+    limited = client.get(overview_url, headers=_auth(a["manager"]))
+    assert limited.status_code == 200 and limited.headers["cache-control"] == "no-store"
+    assert set(limited.json()["profile"]) == {"username", "full_name", "driver_code", "driver_status", "mobile", "city"}
+    assert limited.json()["all_time"]["deliveries"] == 3
 
 
 def test_rating_link_expires_after_deadline(env):
