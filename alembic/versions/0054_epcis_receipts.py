@@ -60,15 +60,7 @@ def _backfill() -> None:
             ).on_conflict_do_nothing(index_elements=["organization_id", "idempotency_key"]))
 
 
-def upgrade() -> None:
-    op.create_table(
-        "epcis_receipts",
-        sa.Column("event_id", sa.Integer(), sa.ForeignKey("domain_events.id", ondelete="CASCADE"), primary_key=True),
-        sa.Column("organization_id", sa.Integer(), sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("capture_id", sa.String(36), nullable=False),
-        sa.Column("received_at", sa.DateTime(), nullable=False),
-    )
-    op.create_index("ix_epcis_receipts_organization_id", "epcis_receipts", ["organization_id"])
+def enable_receipt_rls() -> None:
     op.execute("ALTER TABLE epcis_receipts ENABLE ROW LEVEL SECURITY")
     op.execute("""
         CREATE POLICY tenant_scope ON epcis_receipts
@@ -88,6 +80,18 @@ def upgrade() -> None:
             )
         )
     """)
+
+
+def upgrade() -> None:
+    op.create_table(
+        "epcis_receipts",
+        sa.Column("event_id", sa.Integer(), sa.ForeignKey("domain_events.id", ondelete="CASCADE"), primary_key=True),
+        sa.Column("organization_id", sa.Integer(), sa.ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("capture_id", sa.String(36), nullable=False),
+        sa.Column("received_at", sa.DateTime(), nullable=False),
+    )
+    op.create_index("ix_epcis_receipts_organization_id", "epcis_receipts", ["organization_id"])
+    enable_receipt_rls()
     _backfill()
 
 

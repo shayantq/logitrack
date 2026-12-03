@@ -25,7 +25,8 @@ from app.core.tenancy import TenantIsolationError, lookup_scope, set_system_scop
 from app.database import Base, get_db
 from app.main import app
 from app.models import (
-    AuditLog, Inventory, Order, OrderItem, Organization, OutboundMessage, PasswordReset, Product, RoleEnum, User, Warehouse,
+    AuditLog, DomainEvent, EpcisReceipt, Inventory, Order, OrderItem, Organization, OutboundMessage, PasswordReset,
+    Product, RoleEnum, User, Warehouse,
 )
 from app.schemas.organization import OrganizationRequestCreate
 from app.services import messaging, organization_request_service, session_service, user_service
@@ -69,7 +70,9 @@ def _make_tenant(db: Session, slug: str, stock: int, password_hash: str) -> Tena
 def rls_db():
     if not TEST_DATABASE_URL or make_url(TEST_DATABASE_URL).get_backend_name() != "postgresql":
         pytest.skip("A separate PostgreSQL test database is required")
-    revision = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0047_tenant_rls").module
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    revision = scripts.get_revision("0047_tenant_rls").module
+    receipt_revision = scripts.get_revision("0054_epcis_receipts").module
     admin = create_engine(TEST_DATABASE_URL)
     suffix = secrets.token_hex(4)
     role = f"pasineh_rls_test_{suffix}"
@@ -82,6 +85,7 @@ def rls_db():
         db.commit()
     with admin.begin() as connection, Operations.context(MigrationContext.configure(connection)):
         revision.upgrade()
+        receipt_revision.enable_receipt_rls()
     db_roles.ensure_role(TEST_DATABASE_URL, role, password)
     db_roles.grant(TEST_DATABASE_URL, role)
     try:
@@ -89,6 +93,8 @@ def rls_db():
     finally:
         engine.dispose()
         with admin.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            connection.exec_driver_sql("DROP POLICY tenant_scope ON epcis_receipts")
+            connection.exec_driver_sql("ALTER TABLE epcis_receipts DISABLE ROW LEVEL SECURITY")
             revision.downgrade()
             connection.execute(text("SELECT set_config('pasineh.ledger_maintenance', 'on', true)"))
             connection.execute(text("""
@@ -120,6 +126,28 @@ def test_policies_cover_tenant_and_principal_tables(rls_db):
         """)))
     expected = {table.name for table in Base.metadata.tables.values() if "organization_id" in table.c}
     assert covered == expected | {"organizations", "auth_sessions", "password_resets"}
+
+
+def test_epcis_receipt_policy_scopes_reads_and_requires_an_epcis_event(rls_db):
+    sessions, a, b = rls_db
+    with sessions() as db:
+        set_tenant(db, a.id)
+        event = DomainEvent(event_type="epcis.packing", aggregate_type="package", aggregate_id=1, payload={})
+        other_event = DomainEvent(event_type="order.packed", aggregate_type="order", aggregate_id=a.order_id, payload={})
+        db.add_all([event, other_event])
+        db.flush()
+        received_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.add(EpcisReceipt(event_id=event.id, capture_id="rls-epcis-test", received_at=received_at))
+        db.flush()
+        assert db.scalars(text("SELECT event_id FROM epcis_receipts")).all() == [event.id]
+
+        set_tenant(db, b.id)
+        assert not db.scalars(text("SELECT event_id FROM epcis_receipts")).all()
+        set_tenant(db, a.id)
+        db.add(EpcisReceipt(event_id=other_event.id, capture_id="rls-epcis-test", received_at=received_at))
+        with pytest.raises(DBAPIError) as failure:
+            db.flush()
+        assert failure.value.orig.sqlstate == "42501"
 
 
 def test_scope_filters_direct_queries_and_clears_on_pool_reuse(rls_db):
