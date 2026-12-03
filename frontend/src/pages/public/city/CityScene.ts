@@ -5,6 +5,7 @@
  */
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { CAMERA_DISTANCE, CAMERA_HEIGHT, cityFrame } from "./cityFrame";
 
 type ThemeName = "light" | "dark";
 
@@ -166,7 +167,7 @@ export class CityScene {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 400);
-    this.camera.position.set(60, 58, 60);
+    this.camera.position.set(CAMERA_DISTANCE, CAMERA_HEIGHT, CAMERA_DISTANCE);
     this.camera.lookAt(0, 0, 0);
 
     this.hemi = new THREE.HemisphereLight("#ffffff", "#dddddd", 1.5);
@@ -592,20 +593,17 @@ export class CityScene {
 
   private updateCamera() {
     const { w, h } = this.size;
-    const aspect = w / h;
-    const wide = aspect > 1.15;
-    // در صفحه پهن، شهر در سمت چپ و متن در راست (RTL) قرار می‌گیرد
-    const view = wide ? 30 : 34 / Math.max(aspect, 0.55);
-    this.camera.left = (-view * aspect) / 2;
-    this.camera.right = (view * aspect) / 2;
-    this.camera.top = view / 2;
-    this.camera.bottom = -view / 2;
+    const { worldWidth, worldHeight, panRight, panDepth } = cityFrame(w, h);
+    this.camera.left = -worldWidth / 2;
+    this.camera.right = worldWidth / 2;
+    this.camera.top = worldHeight / 2;
+    this.camera.bottom = -worldHeight / 2;
     // دوربین آرام ون را دنبال می‌کند
     const center = new THREE.Vector3(0, 0, 0).lerp(this.van.position, 0.42);
     const right = new THREE.Vector3(1, 0, -1).normalize();
-    if (wide) center.addScaledVector(right, (view * aspect) * 0.17);
-    else center.add(new THREE.Vector3(1, 0, 1).normalize().multiplyScalar(view * 0.12));
-    this.camera.position.set(center.x + 60, 58, center.z + 60);
+    center.addScaledVector(right, panRight);
+    center.addScaledVector(new THREE.Vector3(1, 0, 1).normalize(), panDepth);
+    this.camera.position.set(center.x + CAMERA_DISTANCE, CAMERA_HEIGHT, center.z + CAMERA_DISTANCE);
     this.camera.lookAt(center);
     this.camera.updateProjectionMatrix();
     this.sun.position.set(center.x - 30, 60, center.z + 25);

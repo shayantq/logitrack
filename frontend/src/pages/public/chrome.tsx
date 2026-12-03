@@ -37,6 +37,7 @@ export const LANDING_NAV = [
  */
 export function PublicHeader({ landing = false }: { landing?: boolean }) {
   const bar = useRef<HTMLDivElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const [section, setSection] = useState<string | null>(null);
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
@@ -70,7 +71,20 @@ export function PublicHeader({ landing = false }: { landing?: boolean }) {
 
   return (
     <header className={cn("fixed inset-x-0 top-0 z-50 transition-colors duration-300",
-      scrolled || open ? "border-b border-border bg-bg/80 backdrop-blur-xl" : "border-b border-transparent")}>
+      scrolled || open ? "border-b border-border bg-bg/80 backdrop-blur-xl" : "border-b border-transparent")}
+      onKeyDown={event => {
+        if (!open || event.key !== "Escape") return;
+        event.preventDefault();
+        setOpen(false);
+        menuButton.current?.focus();
+      }}
+      onBlur={event => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}>
+      <a href="#public-main" onClick={() => setOpen(false)}
+        className="sr-only focus:not-sr-only focus:absolute focus:start-4 focus:top-3 focus:z-10 focus:rounded-xl focus:bg-surface focus:p-3 focus:font-semibold focus:text-brand-strong">
+        رفتن به محتوای اصلی
+      </a>
       <div className="mx-auto flex h-16 max-w-7xl items-center gap-4 px-4 sm:px-6">
         <Link to="/" aria-label={BRAND.nameFa}><Logo /></Link>
         {landing && (
@@ -79,7 +93,7 @@ export function PublicHeader({ landing = false }: { landing?: boolean }) {
             <SectionName key={section} value={section ?? "سفر یک سفارش"} />
           </div>
         )}
-        <nav className={cn("hidden items-center gap-1", landing ? "ms-auto lg:flex" : "ms-auto md:flex")}>
+        <nav aria-label="ناوبری اصلی" className={cn("hidden items-center gap-1", landing ? "ms-auto lg:flex" : "ms-auto md:flex")}>
           {landing && LANDING_NAV.map(n => (
             <a key={n.href} href={n.href} className="rounded-lg px-3 py-2 text-sm text-text-2 transition hover:bg-surface-2 hover:text-text">{n.label}</a>
           ))}
@@ -101,23 +115,23 @@ export function PublicHeader({ landing = false }: { landing?: boolean }) {
             <RequestAccessLink to="/request?plan=trial" className={buttonClass("primary")} data-testid="cta-request">شروع رایگان<ArrowLeft className="size-4" /></RequestAccessLink>
           </div>
           <div className="sm:hidden">
-            <button className={buttonClass("ghost", "icon")} onClick={() => setOpen(o => !o)} aria-label="منو" data-testid="mobile-menu">
+            <button ref={menuButton} type="button" className={buttonClass("ghost", "icon")} onClick={() => setOpen(o => !o)}
+              aria-label="منو" aria-expanded={open} aria-controls="public-mobile-nav" data-testid="mobile-menu">
               {open ? <X className="size-5" /> : <MenuIcon className="size-5" />}
             </button>
           </div>
         </div>
       </div>
-      {open && (
-        <div className="border-t border-border px-4 pb-5 pt-3 sm:hidden">
-          {landing && LANDING_NAV.map(n => <a key={n.href} href={n.href} onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">{n.label}</a>)}
-          <Link to="/track" className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">پیگیری سفارش</Link>
-          {SITE_PAGES.map(p => <Link key={p.to} to={p.to} onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">{p.label}</Link>)}
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <Link to="/app/login" className={buttonClass("secondary")}>ورود</Link>
-            <RequestAccessLink to="/request?plan=trial" className={buttonClass("primary")}>شروع رایگان</RequestAccessLink>
-          </div>
+      <nav id="public-mobile-nav" aria-label="ناوبری موبایل" hidden={!open}
+        className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-border px-4 pb-5 pt-3 sm:hidden">
+        {landing && LANDING_NAV.map(n => <a key={n.href} href={n.href} onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">{n.label}</a>)}
+        <Link to="/track" onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">پیگیری سفارش</Link>
+        {SITE_PAGES.map(p => <Link key={p.to} to={p.to} onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">{p.label}</Link>)}
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <Link to="/app/login" onClick={() => setOpen(false)} className={buttonClass("secondary")}>ورود</Link>
+          <RequestAccessLink to="/request?plan=trial" className={buttonClass("primary")}>شروع رایگان</RequestAccessLink>
         </div>
-      )}
+      </nav>
       <div ref={bar} className="absolute inset-x-0 bottom-0 h-0.5 origin-right scale-x-0 bg-linear-to-l from-brand to-accent" />
     </header>
   );

@@ -1,9 +1,10 @@
 import enum
 from datetime import datetime, timezone
 import secrets
-from sqlalchemy import Column, Integer, BigInteger, LargeBinary, String, Float, ForeignKey, Enum, Boolean, Date, DateTime, Time, UniqueConstraint, CheckConstraint, Text, JSON, Index, and_
+from sqlalchemy import Column, Integer, BigInteger, LargeBinary, String, Float, ForeignKey, Enum, Boolean, Date, DateTime, Time, UniqueConstraint, CheckConstraint, Text, JSON, Index, Table, and_, false
 from sqlalchemy.orm import relationship
 from app.database import Base, Money
+from app.core.gs1_samples import organization_sample_prefix_default
 from app.core.tenancy import TenantScoped
 from app.core.wms import AVAILABLE, FULFILLMENT_STATES, ORDER_STOCK_STATES, STOCK_STATUSES, WAREHOUSE_TYPES, sql_in
 
@@ -102,10 +103,20 @@ PROFILE_FIELDS = tuple(
 )
 
 
+gs1_sample_prefixes = Table(
+    "gs1_sample_prefixes", Base.metadata,
+    Column("prefix", String(12), primary_key=True),
+)
+
+
 class Organization(OrganizationProfileMixin, Base):
     """سازمان/کسب‌وکاری که از پسینه استفاده می‌کند — همه داده‌ها زیر یک سازمان‌اند."""
     __tablename__ = "organizations"
-    __table_args__ = (CheckConstraint("plan_id IN ('trial', 'basic', 'pro', 'enterprise')", name="ck_organizations_plan"),)
+    __table_args__ = (
+        CheckConstraint("plan_id IN ('trial', 'basic', 'pro', 'enterprise')", name="ck_organizations_plan"),
+        UniqueConstraint("gs1_company_prefix", name="uq_organizations_gs1_prefix"),
+        UniqueConstraint("gs1_sample_prefix", name="uq_organizations_gs1_sample_prefix"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
@@ -113,6 +124,13 @@ class Organization(OrganizationProfileMixin, Base):
     name = Column(String, nullable=False)
     # شناسه کوتاه و یکتا (انگلیسی) برای آدرس‌ها و API
     slug = Column(String(64), nullable=False, unique=True, index=True)
+    gs1_company_prefix = Column(String(12), nullable=True)
+    gs1_sample_prefix = Column(
+        String(12), ForeignKey("gs1_sample_prefixes.prefix", name="fk_organizations_gs1_sample_prefix"),
+        nullable=False, default=organization_sample_prefix_default,
+    )
+    gs1_next_serial = Column(BigInteger, nullable=False, server_default="1")
+    gs1_prefix_locked = Column(Boolean, nullable=False, server_default=false())
     is_active = Column(Boolean, nullable=False, default=True)
     # مسیر نسبی لوگو در MEDIA_ROOT (برای سربرگ گزارش‌های اختصاصی سازمان)
     logo_path = Column(String(255), nullable=True)
@@ -209,6 +227,7 @@ class User(TenantScoped, Base):
     passkey_handle = Column(LargeBinary(32), nullable=True)
     # راهنمای تعاملی: {"<شناسه راهنما>": "done" | "skipped"} — فقط بار اول خودکار باز می‌شود
     tour_state = Column(JSON, nullable=True)
+    gs1_sample_prefix_acknowledged = Column(String(12), nullable=True)
 
     # ⚠️ عمداً cascade حذف ندارد: حذف یک راننده نباید خودروها و (به‌تبع آن)
     # تاریخچه سفارش‌ها را پاک کند. قوانین حذف در user_service اعمال می‌شود.
@@ -1082,6 +1101,7 @@ from app.models_fulfillment import (  # noqa: E402,F401
 )
 # کنترل و راه‌اندازی: مجوزهای نقش، سابقه چاپ برچسب، چک‌لیست راه‌اندازی
 from app.models_control import CutoverCheck, LabelPrint, RolePermission  # noqa: E402,F401
+from app.models_epcis import EpcisReceipt  # noqa: E402,F401
 # بهره‌وری عملیات: نماهای ذخیره‌شده فهرست‌ها
 from app.models_productivity import (  # noqa: E402,F401
     AdjustmentApproval, ContactAttempt, CustomerRequest, DeliveryAttempt, DeliveryAttemptLine, DriverReturn, DriverReturnLine, FeatureFlag, OperationException,

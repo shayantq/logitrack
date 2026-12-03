@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.wms import FULFILLMENT_LABELS, SHIPMENT_STATUS_LABELS
 from app.models import Order, Package, PackageItem, PickLine, Product, Shipment, User, Vehicle
-from app.services import capacity_service, dispatch_service, event_bus, location_service, stock_ledger
+from app.services import capacity_service, dispatch_service, epcis_service, event_bus, gs1_service, location_service, stock_ledger
 from app.services.exceptions import ConflictError, NotFoundError
 
 
@@ -65,6 +65,7 @@ def pack(db: Session, user: User, order_id: int, data) -> dict:
         for old in db.query(Package).filter(Package.order_id == order.id).all():
             db.delete(old)
         db.flush()
+        packages = []
         for number, spec in enumerate(data.packages, start=1):
             content_weight = sum(weights.get(e.product_id, 0) * e.quantity for e in spec.items)
             package = Package(organization_id=order.organization_id, code=f"{order.tracking_code}-{number}", order_id=order.id,
@@ -75,8 +76,10 @@ def pack(db: Session, user: User, order_id: int, data) -> dict:
                 package.items.append(PackageItem(organization_id=order.organization_id, product_id=entry.product_id,
                                                  quantity=entry.quantity))
             db.add(package)
+            packages.append(package)
         order.fulfillment_state = "packed"
         db.flush()
+        epcis_service.record_packing(db, order, packages, user)
         event_bus.emit(db, "order.packed", "order", order.id,
                        {"tracking_code": order.tracking_code, "packages": len(data.packages)},
                        organization_id=order.organization_id, actor=user)
@@ -99,7 +102,8 @@ def packing_slip(db: Session, user: User, order_id: int) -> dict:
         "total_weight_kg": round(sum(p.weight_kg for p in packages), 3),
         "total_volume_m3": round(sum(p.volume_m3 for p in packages), 4),
         "packages": [{
-            "id": p.id, "code": p.code, "sequence": p.sequence, "length_cm": p.length_cm, "width_cm": p.width_cm,
+            "id": p.id, "code": p.code, "sscc": p.sscc, "sscc_test": gs1_service.is_test_sscc(p.sscc),
+            "sequence": p.sequence, "length_cm": p.length_cm, "width_cm": p.width_cm,
             "height_cm": p.height_cm, "weight_kg": p.weight_kg, "volume_m3": round(p.volume_m3, 4),
             "items": [{"product_id": i.product_id, "product_name": i.product.name, "product_sku": i.product.sku,
                        "quantity": i.quantity} for i in p.items],

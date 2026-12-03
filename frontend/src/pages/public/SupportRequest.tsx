@@ -57,15 +57,15 @@ export function SupportRequest({ code, phone }: { code: string; phone: string })
           <Field label="توضیح *"><Textarea required minLength={5} maxLength={3000} rows={4} value={body} onChange={e => setBody(e.target.value)}
             placeholder="مشکل را کامل توضیح دهید" data-testid="support-body" /></Field>
           <div>
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-border-strong px-3.5 py-2 text-sm text-text-2 hover:border-brand hover:text-brand">
-              <ImagePlus className="size-4" />{file ? "تعویض تصویر" : "افزودن تصویر (مثلاً کالای آسیب‌دیده)"}
-              <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" data-testid="support-file"
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-border-strong px-3.5 py-2 text-sm text-text-2 hover:border-brand hover:text-brand has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand">
+              <ImagePlus aria-hidden className="size-4" />{file ? "تعویض تصویر" : "افزودن تصویر (مثلاً کالای آسیب‌دیده)"}
+              <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" data-testid="support-file"
                 onChange={e => { const f = e.target.files?.[0]; if (f && f.size > 5 * 1024 * 1024) setError("حجم تصویر حداکثر ۵ مگابایت است."); else setFile(f ?? null); }} />
             </label>
             {file && <span className="ms-2 inline-flex items-center gap-1 text-xs text-muted">{file.name}
               <button type="button" onClick={() => setFile(null)} aria-label="حذف تصویر"><X className="size-3.5" /></button></span>}
           </div>
-          {error && <p className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger" data-testid="support-error">{error}</p>}
+          {error && <p role="alert" className="rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger" data-testid="support-error">{error}</p>}
           <p className="text-xs leading-6 text-muted">پس از ثبت، یک لینک اختصاصی می‌گیرید که با آن پاسخ فروشنده را می‌بینید و گفت‌وگو را ادامه می‌دهید؛ آن را نگه دارید.</p>
         </form>
       </Modal>

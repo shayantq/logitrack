@@ -10,6 +10,8 @@ x-app-env: &app-env
   SECRET_KEY: ${SECRET_KEY:-}
   # فقط روی سرور اصلی production: کلید و رمز ناامن پذیرفته نمی‌شود و مستندات API بسته است (app/core/security.py)
   APP_ENV: ${APP_ENV:-development}
+  # 952 فقط برای نمونه و آزمون GS1 است.
+  GS1_TEST_LABELS_ENABLED: ${GS1_TEST_LABELS_ENABLED:-false}
   # متریک داخلی (/internal/metrics): تا خالی است، مسیر وجود ندارد
   METRICS_TOKEN: ${METRICS_TOKEN:-}
   # نسخه نمایشی خصوصی (app/core/demo.py): تا DEMO_ACCESS_TOKEN خالی است، وجود ندارد

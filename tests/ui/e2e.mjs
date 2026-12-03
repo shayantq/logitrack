@@ -32,6 +32,23 @@ async function sessionBearer(page) {
   return (await response.json()).access_token;
 }
 
+async function acknowledgeGs1Sample(page) {
+  const notice = page.getByTestId("gs1-sample-notice");
+  if (!await notice.isVisible()) return;
+  const home = page.url();
+  const prefix = await page.getByTestId("gs1-notice-prefix").textContent();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(2, 2);
+  check("gs1-notice", "requires explicit acknowledgment", await notice.isVisible() && /^952\d{9}$/.test(prefix));
+  await notice.getByTestId("gs1-notice-confirm").click();
+  await page.waitForURL(url => url.pathname === "/app/labels" && url.searchParams.get("kind") === "package");
+  const displayed = await page.getByTestId("labels-gs1-sample-prefix").textContent();
+  check("gs1-notice", "opens the matching organization's sample code", displayed.trim() === prefix);
+  await page.goto(home);
+  await page.waitForSelector("[data-testid=org-name]", { timeout: 15000 });
+  check("gs1-notice", "remains acknowledged after reload", !await notice.isVisible());
+}
+
 async function session(scope, username, password, scenario, contextOptions = {}) {
   const started = Date.now();
   try {
@@ -62,6 +79,7 @@ async function runSession(scope, username, password, scenario, contextOptions = 
       await page.fill("#password", password);
       await page.click("button[type=submit]");
       await page.waitForSelector("[data-testid=org-name]", { timeout: 15000 });
+      await acknowledgeGs1Sample(page);
     }
     await scenario(page);
   } catch (e) {
@@ -72,6 +90,15 @@ async function runSession(scope, username, password, scenario, contextOptions = 
   }
   check(scope, "no JS/console errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await context.close();
+}
+
+async function openPanelLink(page, label) {
+  const nav = page.locator("[data-testid=app-nav]:visible");
+  const link = nav.locator("a").filter({ has: page.getByText(label, { exact: true }) });
+  const groupId = await link.evaluate(el => el.closest("[data-group]").dataset.group);
+  const group = nav.locator(`[data-group="${groupId}"]`);
+  if ((await group.getAttribute("data-open")) === "false") await group.locator("button[aria-expanded=false]").click();
+  await link.click();
 }
 
 /**
@@ -100,6 +127,8 @@ async function pickCity(page, testId, city) {
 }
 const rowCount = (page, testId) => page.locator(`[data-testid=${testId}] tbody tr`).count();
 const toast = page => page.locator("[data-testid=toast]").first().textContent({ timeout: 10000 });
+const pickResponse = (page, lineId) => page.waitForResponse(response =>
+  response.request().method() === "POST" && new URL(response.url()).pathname === `/picking/lines/${lineId}/pick`);
 
 // ---------------- ادمین سازمان ----------------
 await session("org_admin", "qazvin_admin", "admin123", async page => {
@@ -110,10 +139,12 @@ await session("org_admin", "qazvin_admin", "admin123", async page => {
   await page.waitForSelector("[data-testid=org-name]");
   const savedAccessToken = await page.evaluate(() => localStorage.getItem("access_token") || sessionStorage.getItem("access_token"));
   check("org_admin", "reload restores the session without an access token in browser storage", savedAccessToken === null);
+  check("org_admin", "quick access includes the new order form", await page.getByTestId("nav-quick-access").locator("a[href='/app/orders?new=1']").count() === 1);
+  check("org_admin", "supplemental charts are closed by default", await page.getByTestId("overview-toggle").getAttribute("aria-expanded") === "false");
   await page.click("[data-testid=overview-toggle]");
   await page.waitForSelector("text=کالاهای رو‌به‌اتمام");
 
-  await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
+  await openPanelLink(page, "سفارش‌ها");
   await page.waitForSelector("[data-testid=orders-table] tbody tr");
   check("org_admin", "orders listed", (await rowCount(page, "orders-table")) > 0);
 
@@ -161,7 +192,7 @@ await session("org_admin", "qazvin_admin", "admin123", async page => {
   await page.keyboard.press("Escape");
 
   // انبار: ثبت ورود کالا + دفتر گردش
-  await page.click("[data-testid=app-nav] >> text=انبار و کالاها");
+  await openPanelLink(page, "انبار و کالاها");
   await page.waitForSelector("[data-testid=products-table] tbody tr");
   await page.click("[data-testid=new-movement]");
   await choose(page, "[data-testid=movement-product]", { index: 1 });
@@ -171,7 +202,7 @@ await session("org_admin", "qazvin_admin", "admin123", async page => {
   await page.click("button[form=movement-form]");
   await page.waitForSelector("[data-testid=toast]:has-text('گردش کالا ثبت شد')", { timeout: 10000 });
   check("org_admin", "stock receipt recorded", true);
-  await page.click("[data-testid=app-nav] >> text=دفتر گردش کالا");
+  await openPanelLink(page, "دفتر گردش کالا");
   await page.waitForSelector("[data-testid=ledger-table] tbody tr");
   check("org_admin", "ledger shows the receipt with its document code",
     (await page.locator("[data-testid=ledger-table] tbody tr").first().textContent()).includes("ورود کالا")
@@ -182,11 +213,11 @@ await session("org_admin", "qazvin_admin", "admin123", async page => {
   check("org_admin", "canceled order released its stock reservation", released.some(r => r.reference_label === code), JSON.stringify(released.slice(0, 2)));
 
   for (const [link, testId] of [["ناوگان", "vehicles-table"], ["کاربران و رانندگان", "users-table"]]) {
-    await page.click(`[data-testid=app-nav] >> text=${link}`);
+    await openPanelLink(page, link);
     await page.waitForSelector(`[data-testid=${testId}] tbody tr`);
     check("org_admin", `${link} page`, (await rowCount(page, testId)) > 0);
   }
-  await page.click("[data-testid=app-nav] >> text=پروفایل سازمان");
+  await openPanelLink(page, "پروفایل سازمان");
   await page.waitForSelector("[data-testid=org-profile-form]");
   await waitForPageCondition(page, () => document.querySelector("[data-testid=org-profile-form] input")?.value.length > 0);
   check("org_admin", "organization profile loaded", true);
@@ -208,11 +239,95 @@ await session("org_admin", "qazvin_admin", "admin123", async page => {
   check("org_admin", "logout returns to login", true);
 });
 
+await session("orders-mobile", "qazvin_admin", "admin123", async page => {
+  await page.goto(`${BASE}/app/orders`);
+  const card = page.getByTestId("order-mobile-card").first();
+  await card.waitFor();
+  const code = (await card.getByTestId("order-card-code").textContent()).trim();
+  const action = card.getByTestId("order-card-action");
+  check("orders-mobile", "the card shows the tracking code, status and deadline",
+    /^LT-/.test(code) && await card.getByTestId("order-card-status").isVisible()
+    && await card.getByTestId("order-card-deadline").locator("time").isVisible());
+  const area = await action.boundingBox();
+  check("orders-mobile", "the action fits a touch target and the list fits 390 pixels",
+    !!area && area.width >= 44 && area.height >= 44 && await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await action.press("Enter");
+  const detail = page.getByTestId("order-detail");
+  await detail.getByText(code, { exact: true }).first().waitFor();
+  await page.keyboard.press("Escape");
+  await detail.waitFor({ state: "hidden" });
+  await action.and(page.locator(":focus")).waitFor();
+  await card.getByRole("checkbox").check();
+  check("orders-mobile", "selecting a card shows bulk actions without opening details",
+    await page.getByTestId("orders-bulk-bar").isVisible() && await detail.isHidden());
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const checkbox = page.getByTestId("orders-table").getByRole("checkbox", { name: `انتخاب ${code}`, exact: true });
+  await checkbox.waitFor();
+  check("orders-mobile", "the desktop table keeps the selected order", await checkbox.isChecked());
+}, { viewport: { width: 390, height: 844 } });
+
+await session("orders-mobile-create", "qazvin_admin", "admin123", async page => {
+  await page.goto(`${BASE}/app/orders?new=1`);
+  const form = page.locator("#order-form");
+  await form.and(page.locator('[data-step="items"]')).waitFor();
+  const dialog = page.getByTestId("order-form-dialog");
+  const screen = await dialog.boundingBox();
+  check("orders-mobile-create", "order entry uses the mobile viewport",
+    !!screen && screen.width === 390 && screen.height === 844);
+  const submit = page.getByTestId("order-form-submit");
+  await submit.click();
+  await page.getByTestId("form-errors").waitFor();
+  check("orders-mobile-create", "missing items block the first step",
+    await form.getAttribute("data-step") === "items" && await page.getByTestId("customer-name").isHidden());
+  const available = page.locator("[data-native-for=order-item-product] option").nth(1);
+  const product = await available.getAttribute("value");
+  await choose(page, "[data-testid=order-item-product]", product);
+  await page.getByTestId("order-item-qty").fill("2");
+  await submit.click();
+  await form.and(page.locator('[data-step="delivery"]')).waitFor();
+  await submit.click();
+  await page.locator('[data-testid=customer-mobile][aria-invalid="true"]').waitFor();
+  await page.getByRole("button", { name: "مرحله قبل" }).click();
+  await form.and(page.locator('[data-step="items"]')).waitFor();
+  check("orders-mobile-create", "returning keeps the selected item and quantity",
+    await page.locator("[data-native-for=order-item-product]").inputValue() === product
+    && await page.getByTestId("order-item-qty").inputValue() === "2");
+  let submissions = 0;
+  await page.route("**/orders/", route => {
+    if (route.request().method() !== "POST") return route.continue();
+    submissions++;
+    return route.fulfill({ status: 422, json: { detail: "ثبت در این سناریو انجام نمی‌شود." } });
+  });
+  await submit.click();
+  await form.and(page.locator('[data-step="delivery"]')).waitFor();
+  await page.getByTestId("customer-name").fill("مشتری بررسی فرم موبایل");
+  await page.getByTestId("customer-mobile").fill("09990001234");
+  await choose(page, "[data-testid=order-province]", "قزوین");
+  await pickCity(page, "order-city", "قزوین");
+  await page.getByTestId("order-address").fill("نشانی نمونه بررسی فرم");
+  await page.getByTestId("assign-mode-later").click();
+  await submit.click();
+  await form.and(page.locator('[data-step="review"]')).waitFor();
+  const review = page.getByTestId("order-review");
+  await review.getByText("تخصیص بعداً", { exact: true }).waitFor();
+  check("orders-mobile-create", "review displays the address and waits for final confirmation",
+    (await review.textContent()).includes("نشانی نمونه بررسی فرم") && submissions === 0);
+  await page.getByTestId("order-edit-delivery").click();
+  await form.and(page.locator('[data-step="delivery"]')).waitFor();
+  check("orders-mobile-create", "editing from review preserves delivery data",
+    await page.getByTestId("order-address").inputValue() === "نشانی نمونه بررسی فرم");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "دور انداختن تغییرات", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+}, { viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+
 // ---------------- مدیر انبار ----------------
 await session("manager", "manager_tehran", "manager123", async page => {
   check("manager", "lands on warehouse home", page.url().endsWith("/app"), page.url());
   await page.waitForSelector("[data-testid=warehouse-home]");
   check("manager", "today's work cards", await page.locator("[data-testid^=wh-today-]:not([data-testid=wh-today-count])").count() === 7);
+  check("manager", "the home starts with the task queue and three main work cards",
+    await page.getByTestId("open-my-tasks").isVisible() && await page.getByTestId("warehouse-primary-work").locator("a").count() === 3);
   check("manager", "business view hidden", await page.locator("[data-testid=business-home]").count() === 0);
   check("manager", "freshness label", await page.locator("[data-testid=updated-at]").count() > 0);
   await page.goto(`${BASE}/app/inventory`);
@@ -222,7 +337,7 @@ await session("manager", "manager_tehran", "manager123", async page => {
   await page.goto(`${BASE}/app/users`);
   await page.waitForURL(/\/app$/);
   check("manager", "forbidden page redirects home", true);
-  await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
+  await openPanelLink(page, "سفارش‌ها");
   await page.waitForSelector("[data-testid=orders-table] tbody tr");
   check("manager", "orders page available", (await rowCount(page, "orders-table")) > 0);
 });
@@ -230,6 +345,8 @@ await session("manager", "manager_tehran", "manager123", async page => {
 // ---------------- راننده ----------------
 await session("driver", "driver_ali", "driver123", async page => {
   check("driver", "lands on driver page", page.url().endsWith("/app/driver"), page.url());
+  check("driver", "vehicle details start collapsed", await page.getByTestId("driver-vehicle").getAttribute("open") === null);
+  await page.getByTestId("driver-vehicle").locator("summary").click();
   await page.waitForSelector("[data-testid=driver-vehicle] >> text=پلاک");
   check("driver", "vehicle card loaded (not stuck loading)", (await page.locator("[data-testid=driver-vehicle] [data-testid=loading]").count()) === 0);
 });
@@ -243,7 +360,7 @@ await session("platform", "superadmin", "superadmin123", async page => {
   await page.waitForSelector("[role=dialog] [data-testid=data-list]");
   check("platform", "organization profile modal", true);
   await page.keyboard.press("Escape");
-  await page.click("[data-testid=app-nav] >> text=درخواست‌های ثبت سازمان");
+  await openPanelLink(page, "درخواست‌های ثبت سازمان");
   await page.waitForSelector("[data-testid=requests-table] tbody tr");
   await page.locator("[data-testid=requests-table] tbody tr").first().click();
   check("platform", "request review form visible", (await page.locator("#approve-form").count()) === 1);
@@ -380,7 +497,7 @@ await session("kyc-driver", null, null, async page => {
 await session("kyc-admin", "qazvin_admin", "admin123", async page => {
   await page.waitForSelector("[data-testid=pending-drivers-badge]");
   check("kyc-admin", "pending applications badge in menu", true);
-  await page.click("[data-testid=app-nav] >> text=احراز هویت رانندگان");
+  await openPanelLink(page, "احراز هویت رانندگان");
   await page.locator("[data-testid=drivers-table] tbody tr", { hasText: "راننده آزمون" }).first().click();
   // مدارک یکی‌یکی بارگذاری می‌شوند؛ صبر تا همه ۶ تصویر و ویدیو حاضر و بارگذاری‌شده باشند
   await waitForPageCondition(page, () => {
@@ -399,13 +516,14 @@ await session("kyc-admin", "qazvin_admin", "admin123", async page => {
   await page.click("[data-testid=approve-driver]");
   await page.waitForSelector("[data-testid=toast]:has-text('راننده تأیید شد')");
   check("kyc-admin", "driver approved", true);
-  await page.click("[data-testid=app-nav] >> text=ناوگان");
+  await openPanelLink(page, "ناوگان");
   await page.waitForSelector(`[data-testid=vehicles-table] >> text=نیسان زامیاد`);
   check("kyc-admin", "approved driver's vehicle added to fleet", true);
 });
 
 await session("kyc-driver-approved", kycUser, "driver123", async page => {
   check("kyc-driver-approved", "approved driver lands on driver panel", page.url().endsWith("/app/driver"), page.url());
+  await page.getByTestId("driver-vehicle").locator("summary").click();
   await page.waitForSelector("[data-testid=driver-vehicle] >> text=نیسان زامیاد");
   check("kyc-driver-approved", "own vehicle visible", true);
 });
@@ -518,7 +636,7 @@ await session("portal-driver", kycUser, "driver123", async page => {
 await session("portal-admin", "qazvin_admin", "admin123", async page => {
   await page.waitForSelector("[data-testid=pending-requests-badge]");
   check("portal-admin", "urgent request badge in menu", (await page.locator("[data-testid=pending-requests-badge].bg-danger").count()) === 1);
-  await page.click("[data-testid=app-nav] >> text=درخواست‌های رانندگان");
+  await openPanelLink(page, "درخواست‌های رانندگان");
   const leave = page.locator("[data-testid=driver-request][data-kind=leave]", { hasText: "راننده آزمون" }).first();
   await leave.waitFor();
   check("portal-admin", "urgent leave shown with reason", (await leave.textContent()).includes("سرماخوردگی شدید"));
@@ -529,12 +647,13 @@ await session("portal-admin", "qazvin_admin", "admin123", async page => {
   check("portal-admin", "vehicle change shows new vehicle and documents", (await change.locator("img").count()) === 3);
   await change.locator("[data-testid=request-approve]").click();
   await page.waitForSelector("[data-testid=toast]:has-text('تغییر خودرو تأیید شد')");
-  await page.click("[data-testid=app-nav] >> text=ناوگان");
+  await openPanelLink(page, "ناوگان");
   await page.waitForSelector("[data-testid=vehicles-table] >> text=ون هیوندای H350");
   check("portal-admin", "new vehicle in fleet", true);
 });
 
 await session("portal-driver-after", kycUser, "driver123", async page => {
+  await page.getByTestId("driver-vehicle").locator("summary").click();
   await page.waitForSelector("[data-testid=driver-vehicle] >> text=ون هیوندای H350");
   check("portal-driver-after", "driver panel shows new vehicle", true);
   await page.goto(`${BASE}/app/driver/requests`);
@@ -550,7 +669,7 @@ await session("portal-driver-after", kycUser, "driver123", async page => {
 let customerLink = null;
 await session("perf-admin", "qazvin_admin", "admin123", async page => {
   // قوانین و شبیه‌ساز: ۶۰ تحویل، ۴۵ روز، امتیاز ۴٫۳، سفر ششم ← C ۱۲٪ × ۵۰٪ = ۶٪ از ۱٬۰۰۰٬۰۰۰
-  await page.click("[data-testid=app-nav] >> text=سطح‌ها و پورسانت");
+  await openPanelLink(page, "سطح‌ها و پورسانت");
   await page.waitForSelector("[data-testid=plan-levels]");
   check("perf-admin", "simulator applies level × daily tier", (await page.locator("[data-testid=sim-commission]").textContent()).includes("۶۰٬۰۰۰"));
   await page.fill("[data-testid=sim-trip]", "11");
@@ -560,7 +679,7 @@ await session("perf-admin", "qazvin_admin", "admin123", async page => {
   check("perf-admin", "commission plan saved", true);
 
   // جزئیات سفارش تحویل‌شده: تسویه منجمد + امتیاز سازمان + لینک مشتری
-  await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
+  await openPanelLink(page, "سفارش‌ها");
   await page.locator(`[data-testid=orders-table] tr:has-text("${perfOrder.tracking_code}")`).click();
   await page.waitForSelector("[data-testid=order-settlement]");
   check("perf-admin", "frozen commission shown (15% of fare)", (await page.locator("[data-testid=settlement-commission]").textContent()).includes("۱۵۰٬۰۰۰"));
@@ -571,7 +690,7 @@ await session("perf-admin", "qazvin_admin", "admin123", async page => {
   check("perf-admin", "organization rated driver; customer link ready", /\/rate\//.test(customerLink), customerLink);
   await page.keyboard.press("Escape");
 
-  await page.click("[data-testid=app-nav] >> text=برترین رانندگان");
+  await openPanelLink(page, "برترین رانندگان");
   await page.waitForSelector("[data-testid=leaderboard-table] tbody tr");
   check("perf-admin", "leaderboard lists drivers", (await rowCount(page, "leaderboard-table")) > 0);
   await page.locator("[data-testid=leaderboard-table] tbody tr", { hasText: "راننده آزمون" }).first().click();
@@ -584,7 +703,10 @@ await session("perf-admin", "qazvin_admin", "admin123", async page => {
 await session("perf-customer", null, null, async page => {
   await page.goto(customerLink);
   await page.waitForSelector("[data-testid=rate-form]");
-  await page.click("[data-testid=rate-stars] [data-star='5']");
+  const stars = page.getByRole("radiogroup", { name: "امتیاز راننده" });
+  await stars.getByRole("radio", { name: "۱ ستاره" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  check("perf-customer", "arrow keys select the star", await stars.getByRole("radio", { name: "۵ ستاره" }).isChecked());
   check("perf-customer", "5 stars show only positive tags",
     (await page.locator("[data-testid=rate-tags] [data-tag=bad]").count()) === 0 && (await page.locator("[data-testid=rate-tags] [data-tag=good]").count()) > 0);
   await page.click("[data-testid=rate-stars] [data-star='1']");
@@ -659,7 +781,7 @@ await session("track-public", null, null, async page => {
 }, { viewport: { width: 420, height: 900 } });
 
 await session("search", "qazvin_admin", "admin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
+  await openPanelLink(page, "سفارش‌ها");
   await page.waitForSelector("[data-testid=orders-table] tbody tr");
   const codes = async () => (await page.locator("[data-testid=orders-table] tbody tr td:first-child").allTextContents()).join(" ");
   const waitList = () => waitForPageCondition(page, () => !document.querySelector("[data-testid=orders-count]")?.textContent?.includes("در حال"));
@@ -708,7 +830,7 @@ await session("search", "qazvin_admin", "admin123", async page => {
 
 // ---------------- مرحله ۷: برنامه رانندگان و پیشنهاد هوشمند راننده ----------------
 await session("dispatch", "qazvin_admin", "admin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=برنامه رانندگان");
+  await openPanelLink(page, "برنامه رانندگان");
   await page.waitForSelector("[data-testid=schedules-table] tbody tr");
   check("dispatch", "schedules page lists drivers", (await rowCount(page, "schedules-table")) >= 2);
   await page.locator("[data-testid=schedule-day]").nth(1).click();
@@ -722,7 +844,7 @@ await session("dispatch", "qazvin_admin", "admin123", async page => {
   check("dispatch", "driver schedule saved", true);
 
   // ثبت سفارش: پیشنهادها با پر شدن کالا/مقصد/زمان ظاهر می‌شوند و یکی انتخاب می‌شود
-  await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
+  await openPanelLink(page, "سفارش‌ها");
   await page.click("[data-testid=new-order]");
   const select = page.locator("[data-testid=order-item-product]").first();
   await page.waitForSelector("[data-native-for=order-item-product] option:nth-child(3)", { state: "attached" });
@@ -763,17 +885,48 @@ await session("dispatch", "qazvin_admin", "admin123", async page => {
 
 await session("dispatch-driver", "qazvin_driver1", "driver123", async page => {
   await page.waitForSelector("[data-testid=my-schedule]");
+  await page.getByTestId("my-schedule").locator("summary").click();
   check("dispatch-driver", "driver sees own weekly schedule", (await page.locator("[data-testid=my-schedule] li").count()) === 7);
 });
 
 // ---------------- صفحه اصلی (شهر سه‌بعدی + اسکرول) ----------------
 for (const theme of ["light", "dark"]) {
   await session(`landing-${theme}`, null, null, async page => {
-    await page.goto(`${BASE}/`);
-    await page.waitForSelector("[data-testid=landing]");
-    check(`landing-${theme}`, "theme from storage", (await page.evaluate(() => document.documentElement.dataset.theme)) === theme);
+    const cityScripts = new Set();
+    let allowCity;
+    const cityGate = new Promise(resolve => { allowCity = resolve; });
+    const cityScript = /\/(three|CityScene)-.*\.js$/;
+    await page.route(cityScript, async route => {
+      await cityGate;
+      await route.continue();
+    });
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (cityScript.test(path)) cityScripts.add(path);
+    });
+    try {
+      await Promise.all([
+        page.waitForRequest(request => cityScript.test(new URL(request.url()).pathname)),
+        page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" }),
+      ]);
+      await page.waitForSelector("[data-testid=landing]");
+      check(`landing-${theme}`, "theme from storage", (await page.evaluate(() => document.documentElement.dataset.theme)) === theme);
+      await page.locator("[data-testid=city-preview] img").evaluate(image => image.decode());
+      const framing = await page.evaluate(() => {
+        const layer = document.querySelector("[data-testid=city-preview]");
+        const image = layer.querySelector("img");
+        const bounds = layer.getBoundingClientRect();
+        const preview = image.getBoundingClientRect();
+        return scrollY === 0 && layer.classList.contains("opacity-100")
+          && Math.abs(preview.height - bounds.height) < 1
+          && Math.abs(preview.width / preview.height - image.naturalWidth / image.naturalHeight) < 0.01
+          && Math.abs((preview.left + preview.width * 0.33) - (bounds.left + bounds.width * 0.33)) < 1;
+      });
+      check(`landing-${theme}`, "preview is visible at the live scene's scale and anchor during the download", framing);
+    } finally { allowCity(); }
     await page.waitForSelector("[data-testid=city-canvas].opacity-100", { timeout: 20000 });
-    check(`landing-${theme}`, "3D city rendered", true);
+    check(`landing-${theme}`, "3D city automatically replaces the preview without scrolling",
+      cityScripts.size >= 2 && await page.evaluate(() => scrollY === 0));
     // شب: چراغ خیابان‌ها و خودروها روشن؛ روز: خاموش
     await page.waitForSelector(`[data-testid=city-canvas][data-night="${theme === "dark" ? 1 : 0}"]`, { timeout: 8000 });
     check(`landing-${theme}`, theme === "dark" ? "street & head lights on at night" : "lights off by day", true);
@@ -803,7 +956,8 @@ for (const theme of ["light", "dark"]) {
     await page.click("#faq button:has-text('چطور شروع کنم')");
     await page.waitForSelector("#faq >> text=کد پیگیری می‌گیرید");
     check(`landing-${theme}`, "FAQ accordion opens", true);
-  }, { viewport: { width: 1440, height: 900 }, storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [{ name: "theme", value: theme }] }] } });
+  }, { viewport: theme === "dark" ? { width: 1917, height: 957 } : { width: 1440, height: 900 },
+    storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [{ name: "theme", value: theme }] }] } });
 }
 
 // ---------------- مرحله ۱۰: نقشه ارسال‌ها، مسیر شهربه‌شهر و گزارش «رسیدم به ...» ----------------
@@ -844,7 +998,7 @@ await session("map-driver", "qazvin_driver1", "driver123", async page => {
 }, { viewport: { width: 420, height: 900 } });
 
 await session("map-admin", "qazvin_admin", "admin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=نقشه ارسال‌ها");
+  await openPanelLink(page, "نقشه ارسال‌ها");
   await page.waitForSelector("[data-testid=map-row]");
   check("map", "map page lists shipments with routes", (await page.locator("[data-testid=map-page-map] svg [data-route]").count()) >= 1);
   await page.click(`[data-testid=map-row][data-order=${routeOrder.tracking_code}]`);
@@ -856,7 +1010,7 @@ await session("map-admin", "qazvin_admin", "admin123", async page => {
   await page.keyboard.press("Escape");
 
   // انبار جدید با استان و شهر ← روی نقشه
-  await page.click('[data-testid=app-nav] >> text="انبارها"');
+  await openPanelLink(page, "انبارها");
   await page.waitForSelector("[data-testid=warehouse-card]");
   await page.click("[data-testid=warehouse-new]");
   const whName = `انبار آزمون ${runId}`;
@@ -901,7 +1055,7 @@ await session("tickets-customer", null, null, async page => {
 await session("tickets-org", "qazvin_admin", "admin123", async page => {
   await page.waitForSelector("[data-testid=tickets-badge]");
   check("tickets", "org sees a waiting-ticket badge", Number(latinize(await page.locator("[data-testid=tickets-badge]").first().textContent())) >= 1);
-  await page.click("[data-testid=app-nav] >> text=پشتیبانی و تیکت‌ها");
+  await openPanelLink(page, "پشتیبانی و تیکت‌ها");
   await page.click(`[data-testid=ticket-row][data-code=${ticketCode}]`);
   await page.waitForSelector("[data-testid=ticket-detail]");
   await page.click("[data-testid=ticket-composer] [data-visibility=side]");
@@ -921,7 +1075,7 @@ await session("tickets-org", "qazvin_admin", "admin123", async page => {
 });
 
 await session("tickets-platform", "superadmin", "superadmin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=تیکت‌های پشتیبانی");
+  await openPanelLink(page, "تیکت‌های پشتیبانی");
   await page.click(`[data-testid=ticket-row][data-code=${ticketCode}]`);
   await page.waitForSelector("[data-testid=ticket-detail]");
   check("tickets", "platform does not see the org's internal note",
@@ -1026,7 +1180,7 @@ async function loginRaw(page, username, password) {
   await page.click("button[type=submit]");
 }
 await session("users-admin", "qazvin_admin", "admin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=کاربران و رانندگان");
+  await openPanelLink(page, "کاربران و رانندگان");
   await page.waitForSelector("[data-testid=users-table]");
   const myRow = page.locator("[data-testid=user-row][data-username=qazvin_admin]");
   check("users", "own last login shown", (await myRow.locator("[data-testid=user-last-login]").textContent()).includes("همین الان"));
@@ -1100,7 +1254,7 @@ await session("users-manage", "qazvin_admin", "admin123", async page => {
   const timeline = await page.textContent("[data-testid=user-timeline]");
   check("users", "timeline has login, reset and deactivation", timeline.includes("ورود به سامانه") && timeline.includes("بازنشانی") && timeline.includes("غیرفعال"));
 
-  await page.click("[data-testid=app-nav] >> text=گزارش فعالیت");
+  await openPanelLink(page, "گزارش فعالیت");
   await page.waitForSelector("[data-testid=activity-table]");
   await choose(page, "[data-testid=activity-category]", "users");
   await waitForPageCondition(page, () => [...document.querySelectorAll("[data-testid=activity-row]")].every(r => r.dataset.action.startsWith("user.")));
@@ -1145,7 +1299,7 @@ async function grabDownload(page, selector) {
 }
 await session("reports", "qazvin_admin", "admin123", async page => {
   // رنگ سربرگ سازمان
-  await page.click("[data-testid=app-nav] >> text=پروفایل سازمان");
+  await openPanelLink(page, "پروفایل سازمان");
   await page.waitForSelector("[data-testid=brand-color-card]");
   const fileBox = await page.locator("[data-testid=logo-file]").boundingBox();
   check("reports", "logo picker hides Chrome's native file button", !fileBox || fileBox.width <= 2, JSON.stringify(fileBox));
@@ -1160,7 +1314,7 @@ await session("reports", "qazvin_admin", "admin123", async page => {
   await page.waitForSelector("[data-testid=brand-save]:disabled");
   check("reports", "brand colour saved", true);
 
-  await page.click("[data-testid=app-nav] >> text=مرکز گزارش و خروجی");
+  await openPanelLink(page, "مرکز گزارش و خروجی");
   await page.waitForSelector("[data-testid=report-card-finance]");
   // موجودی، سفارش‌ها، دفتر گردش، مالی، نقطه سفارش، برآورد سرمایه
   check("reports", "admin sees all ten report cards", (await page.locator("[data-testid^=report-card-]").count()) === 10);
@@ -1172,7 +1326,7 @@ await session("reports", "qazvin_admin", "admin123", async page => {
   const ledger = await grabDownload(page, "[data-testid=report-pdf-ledger]");
   check("reports", "ledger PDF downloads", ledger.head === "%PDF", ledger.name);
 
-  await page.click("[data-testid=app-nav] >> text=مالی حمل‌ونقل");
+  await openPanelLink(page, "مالی حمل‌ونقل");
   await page.waitForSelector("[data-testid=period-picker]");
   await page.click("[data-testid=period-picker] button >> text=امسال");
   await page.waitForSelector("[data-testid=finance-dashboard]");
@@ -1186,7 +1340,7 @@ await session("reports", "qazvin_admin", "admin123", async page => {
 });
 await session("reports-manager", "qazvin_manager", "manager123", async page => {
   check("reports-manager", "no finance entry for warehouse manager", (await page.locator("[data-testid=app-nav] >> text=مالی حمل‌ونقل").count()) === 0);
-  await page.click("[data-testid=app-nav] >> text=مرکز گزارش و خروجی");
+  await openPanelLink(page, "مرکز گزارش و خروجی");
   await page.waitForSelector("[data-testid=report-card-inventory]");
   // بدون مالی و برآورد سرمایه
   check("reports-manager", "manager sees five report cards (incl. KPI)", (await page.locator("[data-testid^=report-card-]").count()) === 5);
@@ -1200,7 +1354,7 @@ check("reports-manager", "finance API forbidden for manager", forbidden.status =
 const catalogXlsx = Buffer.from(await (await fetch(`${BASE}/catalog/export`, { headers: { Authorization: `Bearer ${adminToken}` } })).arrayBuffer());
 check("catalog", "catalog export is a real xlsx", catalogXlsx.subarray(0, 2).toString() === "PK" && catalogXlsx.length > 2000, String(catalogXlsx.length));
 await session("catalog", "qazvin_admin", "admin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=انبار و کالاها");
+  await openPanelLink(page, "انبار و کالاها");
   await page.waitForSelector("[data-testid=product-row]");
   await page.locator("[data-testid=product-open]").first().click();
   await page.waitForSelector("[data-testid=catalog-info]");
@@ -1235,7 +1389,7 @@ await session("catalog", "qazvin_admin", "admin123", async page => {
 
 // ---------------- پایه انبارداری: طرف تجاری، رسید قرنطینه، تغییر وضعیت کیفی، اسناد و سند برگشت ----------------
 await session("wms", "qazvin_admin", "admin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=طرف‌های تجاری");
+  await openPanelLink(page, "طرف‌های تجاری");
   await page.click("[data-testid=partner-new]");
   await page.fill("[data-testid=partner-name]", `تأمین آزمون ${runId}`);
   await page.click("[data-testid=partner-save]");
@@ -1244,7 +1398,7 @@ await session("wms", "qazvin_admin", "admin123", async page => {
   await page.waitForSelector(`[data-testid=partner-row]:has-text("تأمین آزمون ${runId}")`);
 
   // رسید کالا از همین تأمین‌کننده با وضعیت «قرنطینه»
-  await page.click("[data-testid=app-nav] >> text=انبار و کالاها");
+  await openPanelLink(page, "انبار و کالاها");
   await page.waitForSelector("[data-testid=products-table] tbody tr");
   const sku = await page.locator("[data-testid=product-row]").first().getAttribute("data-sku");
   await page.click("[data-testid=new-movement]");
@@ -1271,7 +1425,7 @@ await session("wms", "qazvin_admin", "admin123", async page => {
   check("wms", "quality status change recorded", true);
 
   // اسناد انبار: سند تغییر وضعیت ← سند برگشت (سند اصلی حذف نمی‌شود، «برگشت‌خورده» می‌شود)
-  await page.click("[data-testid=app-nav] >> text=اسناد انبار");
+  await openPanelLink(page, "اسناد انبار");
   await choose(page, "[data-testid=docs-type]", "status_change");
   await page.waitForSelector("[data-testid=document-row][data-type=status_change]");
   const docCode = await page.locator("[data-testid=document-row]").first().getAttribute("data-code");
@@ -1298,7 +1452,7 @@ const opsProduct = (await apiCall(opsToken, "GET", "/inventory/products")).find(
 const rcvCode = `RCV-${runId}`, binCode = `A-${runId}`;
 await session("wms-ops", "qazvin_manager", "manager123", async page => {
   // ۱. محل تخلیه و یک خانه نگهداری با ظرفیت پالتی
-  await page.click("[data-testid=app-nav] >> text=محل‌های انبار");
+  await openPanelLink(page, "محل‌های انبار");
   for (const [code, type] of [[rcvCode, "receiving"], [binCode, "storage"]]) {
     await page.click("[data-testid=location-new]");
     await page.fill("[data-testid=loc-code]", code);
@@ -1312,7 +1466,7 @@ await session("wms-ops", "qazvin_manager", "manager123", async page => {
   check("wms-ops", "location barcode defaults to warehouse-location code", bin.barcode.endsWith(`-${binCode}`), bin.barcode);
 
   // ۲. رسید خرید با ۵ عدد مورد انتظار، دریافت ۴ عدد در محل تخلیه
-  await page.click("[data-testid=app-nav] >> text=رسید و دریافت");
+  await openPanelLink(page, "رسید و دریافت");
   await page.click("[data-testid=receipt-new]");
   await choose(page, "[data-testid=receipt-partner]", { index: 1 });
   await page.fill("[data-testid=receipt-ref]", `BL-${runId}`);
@@ -1340,7 +1494,7 @@ await session("wms-ops", "qazvin_manager", "manager123", async page => {
   await page.keyboard.press("Escape");
 
   // ۳. جانمایی با اسکن: مقصد اشتباه رد می‌شود، اسکن درست کالا را به قفسه می‌برد
-  await page.click("[data-testid=app-nav] >> text=جانمایی");
+  await openPanelLink(page, "جانمایی");
   const task = (await apiCall(opsToken, "GET", "/putaway/tasks?status=active")).find(t => t.product_id === opsProduct.id && t.source_location_id === rcv.id);
   check("wms-ops", "putaway task created for the received stock", !!task && task.remaining === 4, JSON.stringify(task));
   const row = page.locator(`[data-testid=putaway-row][data-code="${task.code}"]`);
@@ -1364,7 +1518,7 @@ await session("wms-ops", "qazvin_manager", "manager123", async page => {
   const back = await apiCall(opsToken, "POST", "/inbound/receipts", { receipt_type: "return", warehouse_id: opsWarehouse,
     lines: [{ product_id: opsProduct.id, expected_quantity: 2 }] });
   await apiCall(opsToken, "POST", `/inbound/receipts/${back.id}/receive`, { location_id: rcv.id, lines: [{ line_id: back.lines[0].id, quantity: 2, entry_mode: "manual", manual_reason: "label_damaged" }] });
-  await page.click("[data-testid=app-nav] >> text=بازرسی کیفی");
+  await openPanelLink(page, "بازرسی کیفی");
   const pendingRow = page.locator(`[data-testid=quality-row][data-sku="${opsProduct.sku}"]`).first();
   await pendingRow.locator("[data-testid=quality-inspect]").click();
   await page.waitForSelector("[data-testid=inspect-modal] [data-testid=inspect-row]");
@@ -1375,11 +1529,11 @@ await session("wms-ops", "qazvin_manager", "manager123", async page => {
   check("wms-ops", "inspection accepts the returned goods on the receipt", inspected.lines[0].accepted_quantity === 2, JSON.stringify(inspected.lines[0]));
 
   // ۵. کاردکس و وضعیت مقدار
-  await page.click("[data-testid=app-nav] >> text=کاردکس کالا");
+  await openPanelLink(page, "کاردکس کالا");
   await choose(page, "[data-testid=card-product]", String(opsProduct.id));
   await page.waitForSelector("[data-testid=stock-card-table] [data-testid=card-row][data-type=inbound_receipt]");
   check("wms-ops", "stock card lists the receipt documents with running balance", true);
-  await page.click("[data-testid=app-nav] >> text=انبار و کالاها");
+  await openPanelLink(page, "انبار و کالاها");
   await page.locator(`[data-testid=product-row][data-sku="${opsProduct.sku}"] [data-testid=product-positions]`).click();
   await page.waitForSelector("[data-testid=positions-table] [data-testid=position-row]");
   await page.waitForSelector(`[data-testid=balances-table] >> text=${binCode}`);
@@ -1400,7 +1554,7 @@ const fulfilOrder = await apiCall(adminToken, "POST", "/orders/", {
 // خودروی فعال سازمان برای محموله (خودروی رانندهٔ آزمون در جریان تعویض خودرو غیرفعال شده است)
 const shipVehicle = (await apiCall(adminToken, "GET", "/vehicles/")).find(v => v.status !== "inactive" && v.status !== "maintenance");
 await session("wms-fulfill", "qazvin_manager", "manager123", async page => {
-  await page.click("[data-testid=app-nav] >> text=پیکینگ");
+  await openPanelLink(page, "پیکینگ");
   await page.click("[data-testid=pick-new]");
   await choose(page, "[data-testid=pick-staging]", String((await apiCall(opsToken, "GET", `/warehouses/${opsWarehouse}/locations`)).find(l => l.code === stgCode).id));
   await page.click(`[data-testid=pick-candidate][data-id="${fulfilOrder.id}"] input`);
@@ -1414,14 +1568,18 @@ await session("wms-fulfill", "qazvin_manager", "manager123", async page => {
     await page.fill("[data-testid=pick-scan-source]", line.location_code ?? "WH-01");
     await page.keyboard.press("Enter");
     await page.fill("[data-testid=pick-scan-product]", opsProduct.sku);
+    const confirmed = pickResponse(page, line.id);
     await page.click("[data-testid=pick-confirm]");
     await page.waitForSelector("[data-testid=pick-scan-modal]", { state: "detached", timeout: 10000 });
+    const response = await confirmed;
+    check("wms-fulfill", "queued pick is confirmed by the server", response.ok(), String(response.status()));
+    await page.locator("[data-testid=pick-list-detail] [data-testid=pick-line][data-status=picked]").nth(i).waitFor();
   }
   await page.waitForSelector("[data-testid=pick-list-detail] [data-testid=pick-line][data-status=picked]");
   check("wms-fulfill", "order picked with location and product scans", (await page.locator("[data-testid=pick-list-detail] [data-testid=pick-line][data-status=open]").count()) === 0);
   await page.keyboard.press("Escape");
 
-  await page.click("[data-testid=app-nav] >> text=بسته‌بندی و ارسال");
+  await openPanelLink(page, "بسته‌بندی و ارسال");
   const row = page.locator(`[data-testid=queue-row][data-code="${fulfilOrder.tracking_code}"]`);
   await row.locator("[data-testid=queue-pack]").click();
   await page.click("[data-testid=pack-save]");
@@ -1444,7 +1602,7 @@ await session("wms-fulfill", "qazvin_manager", "manager123", async page => {
   const transfer = await apiCall(opsToken, "POST", "/transfer-orders/", {
     from_warehouse_id: opsWarehouse, to_warehouse_id: opsWarehouse, from_location_id: locs.find(l => l.code === binCode).id,
     to_location_id: locs.find(l => l.code === stgCode).id, lines: [{ product_id: opsProduct.id, quantity: 1 }] });
-  await page.click("[data-testid=app-nav] >> text=سفارش انتقال");
+  await openPanelLink(page, "سفارش انتقال");
   await page.locator(`[data-testid=transfer-row][data-code="${transfer.code}"]`).click();
   await page.click("[data-testid=transfer-ship]");
   await page.click("[data-testid=confirm-dialog] [data-testid=dialog-ok]");
@@ -1456,7 +1614,7 @@ await session("wms-fulfill", "qazvin_manager", "manager123", async page => {
   await page.keyboard.press("Escape");
 
   for (const [nav, table] of [["سفارش‌های معوق", "backorders-allocate"], ["تأمین مجدد و ABC", "rule-new"], ["تعیین تکلیف معیوب", "warehouse-picker"]]) {
-    await page.click(`[data-testid=app-nav] >> text=${nav}`);
+    await openPanelLink(page, nav);
     await page.waitForSelector(`[data-testid=${table}]`);
   }
   check("wms-fulfill", "backorder, replenishment/ABC and disposition pages open", true);
@@ -1467,31 +1625,32 @@ await session("wms-fulfill", "qazvin_manager", "manager123", async page => {
 // ---------------- کنترل و راه‌اندازی (فصل ۱۶ تا ۳۵): منو، شاخص‌ها، ارزش‌گذاری، مجوزها، برچسب، اسکن، آمادگی، قفل شمارش ----------------
 const ctrlAdmin = await apiToken("qazvin_admin", "admin123");
 await session("wms-control", "qazvin_admin", "admin123", async page => {
-  // منوی گروه‌بندی‌شده: شش گروه، جمع/باز شدن گروه و جمع شدن کل منو
+  // دسترسی سریع، گروه‌های کاری و جمع شدن کل منو
   const groups = await page.locator("[data-testid=sidebar] [data-group]").evaluateAll(els => els.map(e => e.getAttribute("data-group")));
-  check("wms-control", "sidebar has the six work groups", JSON.stringify(groups) === JSON.stringify(["overview", "operations", "master", "logistics", "reports", "system"]), JSON.stringify(groups));
-  await page.click("[data-testid=sidebar] [data-testid=nav-group-reports]");
+  check("wms-control", "quick access leads the grouped sidebar", JSON.stringify(groups) === JSON.stringify(["quick", "overview", "operations", "master", "logistics", "reports", "warehouse-reports", "system"]), JSON.stringify(groups));
   await page.waitForSelector("[data-testid=sidebar] [data-group=reports][data-open=false]");
   await page.click("[data-testid=sidebar] [data-testid=nav-group-reports]");
   await page.waitForSelector("[data-testid=sidebar] [data-group=reports][data-open=true]");
+  await page.click("[data-testid=sidebar] [data-testid=nav-group-reports]");
+  await page.waitForSelector("[data-testid=sidebar] [data-group=reports][data-open=false]");
   await page.click("[data-testid=sidebar-toggle]");
   await page.waitForSelector("[data-testid=sidebar][data-collapsed=true]");
   await page.click("[data-testid=sidebar-toggle]");
   await page.waitForSelector("[data-testid=sidebar][data-collapsed=false]");
   check("wms-control", "nav groups collapse and the sidebar folds to icons", true);
 
-  await page.click("[data-testid=app-nav] >> text=شاخص‌های عملکرد");
+  await openPanelLink(page, "شاخص‌های عملکرد");
   await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=kpi-tile]").length === 10, null, { timeout: 15000 });
   check("wms-control", "KPI dashboard shows ten indicators with trend charts", (await page.locator("[data-testid=kpi-trend]").count()) === 2);
 
-  await page.click("[data-testid=app-nav] >> text=ارزش‌گذاری و کالای راکد");
+  await openPanelLink(page, "ارزش‌گذاری و کالای راکد");
   await page.waitForSelector("[data-testid=valuation-table] [data-testid=valuation-row]", { timeout: 15000 });
   await page.click("button >> text=راکد و انقضا");
   await page.waitForSelector("[data-testid=health-buckets]");
   check("wms-control", "valuation (three methods) and stock health render", true);
 
   // مجوز: گزارش فعالیت به مدیر انبار با دلیل ← سمت سرور اعمال می‌شود
-  await page.click("[data-testid=app-nav] >> text=مجوزهای نقش‌ها");
+  await openPanelLink(page, "مجوزهای نقش‌ها");
   await page.click("[data-testid=permission-row][data-key='audit.view'] [data-testid=permission-toggle][data-role=warehouse_manager]");
   await page.fill("[data-testid=prompt-input]", "سرپرست شیفت آزمون");
   await page.click("[data-testid=dialog-ok]");
@@ -1501,7 +1660,7 @@ await session("wms-control", "qazvin_admin", "admin123", async page => {
   await apiCall(ctrlAdmin, "POST", "/permissions/reset", { reason: "پایان آزمون" });
 
   // برچسب محل: اولین چاپ آزاد، سابقه ثبت می‌شود
-  await page.click("[data-testid=app-nav] >> text=برچسب و بارکد");
+  await openPanelLink(page, "برچسب و بارکد");
   await choose(page, "[data-testid=labels-warehouse]", String(opsWarehouse));
   const labelRow = page.locator(`[data-testid=label-row]`).first();
   await labelRow.waitFor();
@@ -1521,11 +1680,11 @@ await session("wms-control", "qazvin_admin", "admin123", async page => {
   await page.waitForURL(/\/app\/stock-card\?product=/, { timeout: 10000 });
   check("wms-control", "global scan resolves a product barcode and opens its stock card", true);
 
-  await page.click("[data-testid=app-nav] >> text=آمادگی راه‌اندازی");
+  await openPanelLink(page, "آمادگی راه‌اندازی");
   await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=readiness-check]").length >= 10, null, { timeout: 15000 });
   check("wms-control", "readiness checklist scores automatic and manual checks",
     (await page.locator("[data-testid=manual-item]").count()) === 7, await page.locator("[data-testid=readiness-score]").textContent());
-  await page.click("[data-testid=app-nav] >> text=گردش‌کار اسناد");
+  await openPanelLink(page, "گردش‌کار اسناد");
   await waitForPageCondition(page, () => document.querySelectorAll("[data-testid=workflow-item]").length >= 9);
   check("wms-control", "document workflows page lists the state machines", true);
 
@@ -1583,7 +1742,7 @@ await session("native-ui-public", null, null, async page => {
   check("native-ui", "custom select shows the chosen value", (await page.getAttribute("[data-testid=req-province]", "data-value")) === "قزوین");
 });
 await session("native-ui-panel", "qazvin_admin", "admin123", async page => {
-  await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
+  await openPanelLink(page, "سفارش‌ها");
   await page.click("[data-testid=new-order]");
   await page.click("[data-testid=order-date]");
   await page.waitForSelector("[data-testid=order-date-calendar]");
@@ -1601,6 +1760,14 @@ await session("native-ui-panel", "qazvin_admin", "admin123", async page => {
 // ---------------- تم پیش‌فرض سیستم، تغییر یک‌کلیکی، و شروع صفحه جدید از بالا ----------------
 await session("ux-system-dark", null, null, async page => {
   await page.goto(`${BASE}/track`);
+  await page.getByTestId("track-input").waitFor();
+  await page.keyboard.press("Tab");
+  const skip = page.getByRole("link", { name: "رفتن به محتوای اصلی" });
+  check("ux", "the public skip link is the first tab stop", await skip.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  const trackingInput = page.getByLabel("کد پیگیری سفارش", { exact: true });
+  check("ux", "skip navigation reaches the labeled order code field", await trackingInput.evaluate(el => el === document.activeElement));
   check("ux", "first visit follows system dark theme", (await page.evaluate(() => document.documentElement.dataset.theme)) === "dark");
   await page.click("[data-testid=theme-toggle]");
   await waitForPageCondition(page, () => document.documentElement.dataset.theme === "light");
@@ -1642,7 +1809,7 @@ await session("request-paused", null, null, async page => {
   check("request-paused", "each plan's registration button is disabled",
     (await page.getByTestId("plan-card").locator("button:disabled").count()) === 4);
 
-  await page.goto(`${BASE}/request?plan=trial`);
+  await page.goto(`${BASE}/request?plan=trial#status`);
   check("request-paused", "direct registration link shows the pause notice",
     (await page.getByTestId("request-paused").innerText()).trim() === "این بخش بزودی فعال میشود");
   check("request-paused", "name field and next step are disabled",
@@ -1651,6 +1818,14 @@ await session("request-paused", null, null, async page => {
   check("request-paused", "submitting stays on the first step and sends no request",
     (await page.getByTestId("request-step").getAttribute("data-step")) === "0" && submissions === 0);
   check("request-paused", "the tracking field remains enabled", await page.getByTestId("status-code").isEnabled());
+  const statusPanel = page.locator("#status:focus");
+  await statusPanel.waitFor();
+  check("request-paused", "the status panel clears the fixed header",
+    await statusPanel.evaluate(el => el.getBoundingClientRect().top >= document.querySelector("header").getBoundingClientRect().bottom));
+  await page.keyboard.press("Tab");
+  const statusCode = page.getByLabel("کد پیگیری درخواست", { exact: true });
+  check("request-paused", "the status link puts the labeled code field next in the tab order",
+    await statusCode.evaluate(el => el === document.activeElement));
 });
 
 await session("request", null, null, async page => {
@@ -1680,24 +1855,26 @@ await session("request", null, null, async page => {
   await page.fill("[data-testid=req-mobile]", "۰۹۱۲۳۴۵۶۷۸۹");
   await page.fill("[data-testid=req-email]", "e2e-request@example.com");
   // «چطور با ما آشنا شدید؟» — اختیاری؛ «سایر» توضیح می‌خواهد و کلیک دوباره انتخاب را برمی‌دارد
-  check("request", "referral question is optional (nothing preselected)", (await page.locator("[data-testid=req-referral] [aria-checked=true]").count()) === 0);
+  check("request", "referral question is optional (nothing preselected)", (await page.locator("[data-testid=req-referral] [aria-pressed=true]").count()) === 0);
   check("request", "terms link shown before submit", (await page.locator("[data-testid=req-terms] a[href='/terms']").count()) === 1);
   await page.click("[data-testid=req-referral] [data-value=other]");
   await page.waitForSelector("[data-testid=req-referral-detail]");
   check("request", "'other' asks where they heard about us", (await page.getAttribute("[data-testid=req-referral-detail]", "required")) !== null);
   await page.click("[data-testid=req-referral] [data-value=other]");
   await page.waitForSelector("[data-testid=req-referral-detail]", { state: "detached" });
-  check("request", "clicking again clears the optional answer", (await page.locator("[data-testid=req-referral] [aria-checked=true]").count()) === 0);
+  check("request", "clicking again clears the optional answer", (await page.locator("[data-testid=req-referral] [aria-pressed=true]").count()) === 0);
   await page.click("[data-testid=req-referral] [data-value=other]");
   await page.fill("[data-testid=req-referral-detail]", `پادکست آزمون ${run}`);
   check("request", "request page has no horizontal overflow", await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.click("[data-testid=request-submit]");
   const code = (await page.locator("[data-testid=request-tracking-code]").textContent({ timeout: 10000 })).trim();
   check("request", "request submitted with tracking code", /^REQ-/.test(code), code);
-  await page.fill("[data-testid=status-code]", code);
-  await page.click("#status button[type=submit]");
+  const statusCode = page.getByLabel("کد پیگیری درخواست", { exact: true });
+  await statusCode.fill(code);
+  await statusCode.press("Enter");
   await page.waitForSelector("[data-testid=status-result] >> text=در انتظار");
-  check("request", "status lookup shows pending", true);
+  check("request", "status lookup with Enter shows pending and keeps input focus",
+    await statusCode.evaluate(el => el === document.activeElement));
   referralRun = run;
 });
 
@@ -2154,19 +2331,32 @@ await session("my-tasks", "qazvin_manager", "manager123", async page => {
   await page.fill("[data-testid=task-input]", "WRONG-ITEM");
   await page.click("[data-testid=task-submit]");
   if (taskLine.lot_number) { await page.fill("[data-testid=task-input]", taskLine.lot_number); await page.click("[data-testid=task-submit]"); }
+  const rejected = pickResponse(page, taskLine.id);
   await page.click("[data-testid=task-submit]");
-  await page.waitForSelector("[data-testid=toast]");
+  const first = await rejected;
+  await page.waitForSelector("[data-testid=picking-queue-discard]");
   const stillOpen = (await apiCall(opsToken, "GET", `/picking/lists/${taskList.id}`)).lines[0].status === "open";
-  check("my-tasks", "wrong scan is rejected and picks nothing", stillOpen && await page.locator("[data-testid=task-run]").count() === 1);
-  await page.click("[data-testid=task-back]");
-  if (taskLine.lot_number) await page.click("[data-testid=task-back]");
+  check("my-tasks", "wrong scan is rejected and kept in the queue without picking anything", first.status() === 422 && stillOpen);
+  const repeated = pickResponse(page, taskLine.id);
+  await page.click("[data-testid=picking-queue-retry]");
+  const second = await repeated;
+  const key = await first.request().headerValue("idempotency-key");
+  check("my-tasks", "retry preserves the submission key", !!key && key === await second.request().headerValue("idempotency-key") && second.status() === 422);
+  await page.click("[data-testid=picking-queue-discard]");
+  await page.click("[data-testid=confirm-dialog] [data-testid=dialog-ok]");
+  await page.waitForSelector("[data-testid=picking-queue-item]", { state: "detached" });
+  await card.locator("[data-testid=task-start]").click();
+  await page.fill("[data-testid=task-input]", taskLine.location_code ?? taskList.warehouse_code);
+  await page.click("[data-testid=task-submit]");
   await page.fill("[data-testid=task-input]", opsProduct.sku);
   await page.click("[data-testid=task-submit]");
-  if (taskLine.lot_number) await page.click("[data-testid=task-submit]");
+  if (taskLine.lot_number) { await page.fill("[data-testid=task-input]", taskLine.lot_number); await page.click("[data-testid=task-submit]"); }
+  const confirmed = pickResponse(page, taskLine.id);
   await page.click("[data-testid=task-submit]");
   await page.waitForSelector("[data-testid=task-run]", { state: "detached", timeout: 10000 });
+  const response = await confirmed;
   const line = (await apiCall(opsToken, "GET", `/picking/lists/${taskList.id}`)).lines[0];
-  check("my-tasks", "steps record the pick", line.status === "picked" && line.picked_quantity === 1, JSON.stringify(line));
+  check("my-tasks", "steps record the pick", response.ok() && line.status === "picked" && line.picked_quantity === 1, JSON.stringify(line));
 }, { viewport: { width: 390, height: 844 } });
 
 // ---------------- اپراتور انبار: فقط صف کار انبار خودش ----------------
@@ -2200,10 +2390,12 @@ await session("operator", operatorName, "Operator2026", async page => {
   await page.fill("[data-testid=task-input]", opsProduct.sku);
   await page.click("[data-testid=task-submit]");
   if (line.lot_number) { await page.fill("[data-testid=task-input]", line.lot_number); await page.click("[data-testid=task-submit]"); }
+  const confirmed = pickResponse(page, line.id);
   await page.click("[data-testid=task-submit]");
   await page.waitForSelector("[data-testid=task-run]", { state: "detached", timeout: 10000 });
+  const response = await confirmed;
   const done = (await apiCall(opsToken, "GET", `/picking/lists/${operatorList.id}`)).lines[0];
-  check("operator", "operator completes the pick", done.status === "picked" && !done.claimed_by_id, JSON.stringify(done.status));
+  check("operator", "operator completes the pick", response.ok() && done.status === "picked" && !done.claimed_by_id, JSON.stringify(done.status));
   const receiveCard = page.locator("[data-kind=receive]", { hasText: operatorReceipt.code }).first();
   await receiveCard.locator("[data-testid=task-start]").click();
   await page.waitForSelector("[data-testid=task-run]");
@@ -2263,10 +2455,19 @@ await session("reliability-driver", "qazvin_driver1", "driver123", async page =>
   await page.setInputFiles("[data-testid=outcome-photo]", { name: "proof.png", mimeType: "image/png",
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64") });
   await choose(page, "[data-testid=outcome-method]", "left_at_door");
-  await page.click("[data-testid=outcome-save]");
-  await page.waitForSelector("[data-testid=outcome-modal]", { state: "detached" });
-  await proofCard.waitFor({ state: "detached" }).catch(() => {});
-  check("reliability", "driver records proof of delivery", true);
+  await page.context().setOffline(true);
+  try {
+    await page.waitForSelector("[data-testid=offline-banner][data-online=false]");
+    await page.click("[data-testid=outcome-save]");
+    await page.waitForSelector("[data-testid=outcome-modal]", { state: "detached" });
+    const queued = page.locator('[data-testid="delivery-queue-item"][data-phase="outcome"]', { hasText: proofOrder.tracking_code });
+    await queued.waitFor();
+    check("reliability", "delivery and proof are queued offline", await proofCard.getByTestId("driver-deliver").count() === 0);
+  } finally {
+    await page.context().setOffline(false);
+  }
+  await page.getByTestId("toast").filter({ hasText: "تحویل و عکس ثبت شدند." }).waitFor();
+  check("reliability", "driver proof is confirmed after reconnecting", true);
 
   const failCard = page.locator("[data-testid=driver-order]", { hasText: failOrder.tracking_code });
   await failCard.locator("[data-testid=driver-fail]").click();
@@ -2276,6 +2477,7 @@ await session("reliability-driver", "qazvin_driver1", "driver123", async page =>
   await page.fill("[data-testid=outcome-note]", "تلفن پاسخ نداد");
   await page.click("[data-testid=outcome-save]");
   await page.waitForSelector("[data-testid=outcome-modal]", { state: "detached" });
+  await page.getByTestId("toast").filter({ hasText: "تحویل ناموفق ثبت شد" }).waitFor();
   check("reliability", "driver records failed attempt with reason", true);
 }, { viewport: { width: 420, height: 900 } });
 
@@ -2351,6 +2553,7 @@ await session("reliability-admin", "qazvin_admin", "admin123", async page => {
     await page.fill("[data-testid=outcome-line-reason]", "یکی خراب بود");
     await page.click("[data-testid=outcome-save]");
     await page.waitForSelector("[data-testid=outcome-modal]", { state: "detached" });
+    await page.getByTestId("toast").filter({ hasText: "تحویل ثبت شد." }).waitFor();
     check("field", "driver records a partial delivery", true);
   }, { viewport: { width: 420, height: 900 } });
   await session("field-admin", "qazvin_admin", "admin123", async page => {
@@ -2535,15 +2738,15 @@ await session("fleet", fleetName, "Fleet2026xx", async page => {
   check("fleet", "backend rejects users and finance", (await read("/users/")).status === 403 && (await read("/reports/finance")).status === 403);
   const orders = (await read("/orders/?limit=5")).body;
   check("fleet", "orders carry no money", orders.length > 0 && orders.every(o => o.delivery_fee === null && o.total_price === null && o.driver_earning === null));
-  await page.click("[data-testid=app-nav] >> text=سفارش‌ها");
+  await openPanelLink(page, "سفارش‌ها");
   await page.waitForSelector("[data-testid=orders-table] tbody tr");
   await page.locator("[data-testid=orders-table] tbody tr").first().click();
   await page.waitForTimeout(800);
   check("fleet", "order details open without timeline or settlement", await page.locator("[data-testid=order-settlement]").count() === 0);
   await page.keyboard.press("Escape");
-  await page.click("[data-testid=app-nav] >> text=برنامه رانندگان");
+  await openPanelLink(page, "برنامه رانندگان");
   await page.waitForTimeout(800);
-  await page.click("[data-testid=app-nav] >> text=ناوگان");
+  await openPanelLink(page, "ناوگان");
   await page.waitForTimeout(800);
   await page.goto(`${BASE}/app/exceptions`);
   await page.waitForTimeout(800);

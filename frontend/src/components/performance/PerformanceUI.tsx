@@ -1,5 +1,5 @@
 /** اجزای مشترک عملکرد راننده: ستاره امتیاز، نشان سطح، کارت پیشرفت سطح و مبلغ ریالی */
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Star, TrendingUp } from "lucide-react";
 import type { Schemas } from "@/api/client";
 import { faNumber } from "@/lib/format";
@@ -33,14 +33,17 @@ export function Stars({ value, size = "sm", count }: { value?: number | null; si
 
 export function StarInput({ value, onChange, size = "md", testId }: { value: number; onChange: (v: number) => void; size?: "md" | "lg"; testId?: string }) {
   const [hover, setHover] = useState(0);
+  const name = useId();
   const px = size === "lg" ? "size-10" : "size-7";
   return (
-    <div className="inline-flex gap-1" dir="ltr" onMouseLeave={() => setHover(0)} role="radiogroup" data-testid={testId}>
+    <div className="inline-flex gap-1" dir="ltr" onMouseLeave={() => setHover(0)} role="radiogroup" aria-label="امتیاز راننده" data-testid={testId}>
       {[1, 2, 3, 4, 5].map(i => (
-        <button key={i} type="button" role="radio" aria-checked={value === i} aria-label={`${i} ستاره`} data-star={i}
-          onMouseEnter={() => setHover(i)} onClick={() => onChange(i)} className="transition hover:scale-110">
-          <Star className={cn(px, (hover || value) >= i ? "fill-accent text-accent" : "text-border-strong")} />
-        </button>
+        <label key={i} data-star={i} onMouseEnter={() => setHover(i)} className="relative cursor-pointer transition hover:scale-110">
+          <input type="radio" name={name} value={i} checked={value === i} aria-label={`${faNumber(i)} ستاره`}
+            onChange={() => onChange(i)} className="peer sr-only" />
+          <Star aria-hidden className={cn(px, "rounded-md peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand",
+            (hover || value) >= i ? "fill-accent text-accent" : "text-border-strong")} />
+        </label>
       ))}
     </div>
   );

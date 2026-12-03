@@ -3,16 +3,18 @@
  * می‌شود؛ محموله‌ها روی خودرو با کنترل ظرفیت وزنی و حجمی بسته و با «تحویل به راننده» از انبار خارج می‌شوند.
  */
 import { useState, type FormEvent } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { Package as PackageIcon, Plus, Printer, Trash2, Truck } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
+import { Network, Package as PackageIcon, Plus, Printer, Tags, Trash2, Truck } from "lucide-react";
 import { api, errorMessage, unwrap, type Schemas } from "@/api/client";
+import { useCan } from "@/auth/AuthContext";
 import { useToast } from "@/components/Toast";
 import { useVehicles } from "@/hooks/data";
 import { FULFILLMENT, SHIPMENT_STATUS } from "@/lib/labels";
 import { faDateTime, faNumber } from "@/lib/format";
 import { confirmDialog } from "@/ui/dialogs";
 import { Modal } from "@/ui/overlays";
-import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, PageHeader, Select, Table, TableSkeleton, TruncationNotice } from "@/ui/primitives";
+import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, Field, Input, PageHeader, Select, Table, TableSkeleton, TruncationNotice, buttonClass } from "@/ui/primitives";
 import { WarehousePicker, useInvalidateOperations, useWarehouseChoice } from "./shared";
 
 type QueueOrder = Schemas["PackingQueueOut"];
@@ -48,9 +50,15 @@ function CapacitySummary({ data }: { data: Schemas["ShipmentPreviewOut"] }) {
 
 export default function ShippingPage() {
   const toast = useToast();
+  const queryClient = useQueryClient();
   const invalidate = useInvalidateOperations();
   const choice = useWarehouseChoice();
   const warehouseId = choice.value ? Number(choice.value) : null;
+  const [params, setParams] = useSearchParams();
+  const scannedOrderId = Number(params.get("order"));
+  const scannedPackageId = Number(params.get("package"));
+  const hasScannedPackage = Number.isSafeInteger(scannedOrderId) && scannedOrderId > 0
+    && Number.isSafeInteger(scannedPackageId) && scannedPackageId > 0;
   const [packing, setPacking] = useState<QueueOrder | null>(null);
   const [slipFor, setSlipFor] = useState<number | null>(null);
   const [selected, setSelected] = useState<number[]>([]);
@@ -94,9 +102,22 @@ export default function ShippingPage() {
     enabled: !!vehicle && selected.length > 0,
   });
 
+  function closeSlip() {
+    setSlipFor(null);
+    if (hasScannedPackage) {
+      const next = new URLSearchParams(params);
+      next.delete("order");
+      next.delete("package");
+      setParams(next, { replace: true });
+    }
+  }
+
   return (
     <>
       <PageHeader eyebrow="انبار" title="بسته‌بندی و ارسال"
+        actions={<Link className={buttonClass("secondary")} to="/app/shipping/epcis" data-testid="shipping-epcis">
+          <Network className="size-4" /> رویدادهای EPCIS
+        </Link>}
         subtitle="بسته‌بندی با ابعاد و وزن، برگه بسته‌بندی، و محموله با کنترل ظرفیت خودرو تا تحویل به راننده." />
       <div className="mb-4 w-64"><WarehousePicker choice={choice} /></div>
       <Card className="mb-5">
@@ -178,8 +199,14 @@ export default function ShippingPage() {
           </>
         )}
       </Card>
-      {packing && <PackModal order={packing} onClose={() => setPacking(null)} onDone={id => { refresh(); setSlipFor(id); }} />}
-      <SlipModal orderId={slipFor} onClose={() => setSlipFor(null)} />
+      {packing && <PackModal order={packing} onClose={() => setPacking(null)} onDone={id => {
+        void queryClient.invalidateQueries({ queryKey: ["packing-slip", id] });
+        void queryClient.invalidateQueries({ queryKey: ["label-packages"] });
+        refresh();
+        setSlipFor(id);
+      }} />}
+      <SlipModal orderId={hasScannedPackage ? scannedOrderId : slipFor} warehouseId={warehouseId}
+        packageId={hasScannedPackage ? scannedPackageId : undefined} onClose={closeSlip} />
     </>
   );
 }
@@ -241,32 +268,58 @@ function PackModal({ order, onClose, onDone }: { order: QueueOrder; onClose: () 
   );
 }
 
-function SlipModal({ orderId, onClose }: { orderId: number | null; onClose: () => void }) {
-  const { data: slip } = useQuery({
+function SlipModal({ orderId, warehouseId, packageId, onClose }: { orderId: number | null; warehouseId: number | null; packageId?: number; onClose: () => void }) {
+  const canPrintLabels = useCan("labels.print");
+  const { data: slip, error, refetch } = useQuery({
     queryKey: ["packing-slip", orderId],
     queryFn: () => unwrap(api.GET("/shipping/orders/{order_id}/packing-slip", { params: { path: { order_id: orderId! } } })),
     enabled: orderId != null,
   });
+  const item = slip?.packages.find(p => p.id === packageId);
+  const labelsUrl = slip && warehouseId != null
+    ? `/app/labels?${new URLSearchParams({ kind: "package", warehouse: String(warehouseId), q: slip.tracking_code })}`
+    : null;
+  const title = packageId != null ? (item ? `بسته ${item.code}` : "جزئیات بسته")
+    : slip ? `برگه بسته‌بندی ${slip.tracking_code}` : "برگه بسته‌بندی";
   return (
-    <Modal open={orderId != null} onClose={onClose} size="lg" testId="packing-slip" title={slip ? `برگه بسته‌بندی ${slip.tracking_code}` : "برگه بسته‌بندی"}
-      footer={<Button icon={<Printer className="size-4" />} onClick={() => window.print()}>چاپ</Button>}>
-      {!slip ? <div className="h-32 animate-pulse rounded-xl bg-surface-2" /> : <SlipBody slip={slip} />}
+    <Modal open={orderId != null} onClose={onClose} size="lg" testId="packing-slip" title={title}
+      footer={packageId == null && slip && <>
+        {slip.packages.some(p => p.sscc) && <Link className={buttonClass("secondary")}
+          to={`/app/shipping/epcis?order=${slip.order_id}`} data-testid="slip-epcis">
+          <Network className="size-4" /> رویدادهای سفارش
+        </Link>}
+        {canPrintLabels && labelsUrl && slip.packages.length > 0 &&
+          <Link className={buttonClass("secondary")} to={labelsUrl} data-testid="slip-package-labels">
+            <Tags className="size-4" /> برچسب بسته‌ها
+          </Link>}
+        <Button icon={<Printer className="size-4" />} onClick={() => window.print()}>چاپ</Button>
+      </>}>
+      {error ? <ErrorState error={error} onRetry={() => void refetch()} />
+        : !slip ? <div className="h-32 animate-pulse rounded-xl bg-surface-2" />
+          : packageId != null && !item ? <EmptyState title="این بسته در سفارش یافت نشد." />
+            : <SlipBody slip={slip} packageItem={item} />}
     </Modal>
   );
 }
 
-function SlipBody({ slip }: { slip: Slip }) {
+function SlipBody({ slip, packageItem }: { slip: Slip; packageItem?: Slip["packages"][number] }) {
   return (
     <div className="space-y-4 text-sm">
       <div className="grid gap-2 sm:grid-cols-2">
+        {packageItem && <div><span className="text-muted">سفارش </span><bdi dir="ltr" className="font-mono">{slip.tracking_code}</bdi></div>}
         <div><span className="text-muted">گیرنده: </span>{slip.recipient_name} — <span className="ltr">{slip.recipient_mobile}</span></div>
         <div><span className="text-muted">مقصد: </span>{slip.destination}</div>
-        <div><span className="text-muted">جمع: </span>{faNumber(slip.packages.length)} بسته · {faNumber(slip.total_weight_kg)} کیلو · {faNumber(slip.total_volume_m3)} م³</div>
+        {!packageItem && <div><span className="text-muted">جمع: </span>{faNumber(slip.packages.length)} بسته · {faNumber(slip.total_weight_kg)} کیلو · {faNumber(slip.total_volume_m3)} م³</div>}
       </div>
-      {slip.packages.map(p => (
-        <div key={p.id} className="rounded-xl border border-border p-3" data-testid="slip-package">
+      {(packageItem ? [packageItem] : slip.packages).map(p => (
+        <div key={p.id} className="rounded-xl border border-border p-3" data-testid="slip-package" data-package-id={p.id}>
           <div className="mb-2 flex flex-wrap justify-between gap-2 font-semibold"><span className="font-mono ltr">{p.code}</span>
             <span className="text-xs font-normal text-muted">{faNumber(p.length_cm)}×{faNumber(p.width_cm)}×{faNumber(p.height_cm)} س‌م · {faNumber(p.weight_kg)} کیلو</span></div>
+          {p.sscc && <div className="mb-2 flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted">شناسهٔ بسته (SSCC)</span>
+            <bdi dir="ltr" className="font-mono" data-testid="slip-package-sscc">{p.sscc}</bdi>
+            {p.sscc_test && <Badge tone="warning">آزمایشی</Badge>}
+          </div>}
           <ul className="space-y-1">{p.items.map(i => <li key={i.product_id} className="flex justify-between"><span>{i.product_name} <span className="font-mono text-xs text-muted">{i.product_sku}</span></span><span className="tnum">× {faNumber(i.quantity)}</span></li>)}</ul>
         </div>
       ))}

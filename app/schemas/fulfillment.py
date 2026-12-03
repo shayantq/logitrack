@@ -315,6 +315,8 @@ class PackageItemOut(BaseModel):
 class PackageOut(BaseModel):
     id: int
     code: str
+    sscc: str | None = None
+    sscc_test: bool = False
     sequence: int
     length_cm: float
     width_cm: float

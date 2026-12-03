@@ -1,23 +1,22 @@
 /** قالب مشترک صفحه‌های اطلاع‌رسانی (درباره ما، سوالات متداول، قوانین): سربرگ، بخش آغازین، محتوا، دعوت پایانی و پانویس */
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ArrowLeft, Mail, Phone } from "lucide-react";
 import { BRAND } from "@/brand";
 import { RequestAccessLink } from "@/components/RequestAccessLink";
 import { buttonClass } from "@/ui/primitives";
 import { PublicFooter, PublicHeader } from "./chrome";
 
-export function InfoLayout({ title, eyebrow, heading, lead, children, testId, cta = true, hero }: {
-  title: string; eyebrow: string; heading: ReactNode; lead: ReactNode; children: ReactNode; testId: string;
+export function InfoLayout({ eyebrow, heading, lead, children, testId, cta = true, hero }: {
+  eyebrow: string; heading: ReactNode; lead: ReactNode; children: ReactNode; testId: string;
   /** نوار دعوت پایانی */
   cta?: boolean;
   /** محتوای اضافه زیر متن آغازین (مثل جست‌وجو) */
   hero?: ReactNode;
 }) {
-  useEffect(() => { document.title = `${title} — ${BRAND.nameFa}`; }, [title]);
   return (
     <div className="min-h-svh bg-bg text-text" data-testid={testId}>
       <PublicHeader />
-      <main>
+      <main id="public-main" tabIndex={-1}>
         <section className="relative overflow-hidden border-b border-border bg-bg-2 pb-16 pt-32 sm:pb-20 sm:pt-40">
           <HeroBackdrop />
           <div className="stagger relative mx-auto max-w-7xl px-4 sm:px-6">

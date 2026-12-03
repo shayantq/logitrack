@@ -9,7 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as PoolTimeoutError
@@ -19,6 +19,7 @@ from app.core.http_security import SecurityHeadersMiddleware, build_csp, install
 from app.core.observability import MetricsMiddleware, configure_logging, render_metrics
 from app.core.request_context import RequestContextMiddleware, request_id
 from app.core.security import enforce_production_settings, is_production
+from app.core.site_metadata import INDEX_TITLE, NO_INDEX, PUBLIC_PAGES, SITE_ORIGIN, page_head, sitemap_xml
 from app.core.validation_messages import translate
 from app.core.tenancy import TenantIsolationError, set_system_scope
 from app.services.stock_ledger import LedgerViolationError
@@ -82,7 +83,7 @@ if CORS_ORIGINS:
 
 # ------------------------------------------------------------------------------
 # اپ React کل رابط کاربری است: صفحه اصلی (/)، فرم درخواست (/request) و پنل‌ها (/app/...).
-# همه این مسیرها همان index.html را می‌گیرند و مسیریابی سمت مرورگر انجام می‌شود.
+# همه این مسیرها پوستهٔ React را با فرادادهٔ مسیر می‌گیرند.
 # ------------------------------------------------------------------------------
 
 # مرورگر index.html را کش نکند تا بعد از هر به‌روزرسانی، نسخه جدید بدون Ctrl+F5 دیده شود
@@ -93,30 +94,36 @@ if (FRONTEND_DIST / "assets").exists():
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
 
 
-@app.get("/", include_in_schema=False)
 @app.get("/request", include_in_schema=False)
 @app.get("/join/{code}", include_in_schema=False)
 @app.get("/rate/{code}", include_in_schema=False)
 @app.get("/track", include_in_schema=False)
 @app.get("/track/{code}", include_in_schema=False)
-@app.get("/about", include_in_schema=False)
-@app.get("/solutions", include_in_schema=False)
-@app.get("/industries", include_in_schema=False)
-@app.get("/features", include_in_schema=False)
-@app.get("/integrations", include_in_schema=False)
-@app.get("/security", include_in_schema=False)
-@app.get("/guide", include_in_schema=False)
-@app.get("/faq", include_in_schema=False)
-@app.get("/terms", include_in_schema=False)
-@app.get("/privacy", include_in_schema=False)
-@app.get("/pricing", include_in_schema=False)
 @app.get("/support/{token}", include_in_schema=False)
 @app.get("/app", include_in_schema=False)
 @app.get("/app/{path:path}", include_in_schema=False)
-def serve_react_app(path: str = "", code: str = ""):
-    if SPA_INDEX.exists():
-        return FileResponse(str(SPA_INDEX), headers=NO_CACHE)
-    return JSONResponse(status_code=404, content={"error": "اپ React ساخته نشده است (cd frontend && npm run build)."})
+def serve_react_app(request: Request):
+    try:
+        index_html = SPA_INDEX.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return JSONResponse(status_code=404, content={"error": "اپ React ساخته نشده است (cd frontend && npm run build)."})
+    path = request.url.path.rstrip("/") or "/"
+    headers = NO_CACHE if path in PUBLIC_PAGES else {"Cache-Control": "no-store", "X-Robots-Tag": NO_INDEX}
+    return HTMLResponse(index_html.replace(INDEX_TITLE, page_head(path), 1), headers=headers)
+
+
+for _page_path in PUBLIC_PAGES:
+    app.add_api_route(_page_path, serve_react_app, methods=["GET"], include_in_schema=False)
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+def public_sitemap():
+    return Response(sitemap_xml(), media_type="application/xml", headers=NO_CACHE)
+
+
+@app.get("/robots.txt", include_in_schema=False)
+def public_robots():
+    return PlainTextResponse(f"User-agent: *\nAllow: /\nSitemap: {SITE_ORIGIN}/sitemap.xml\n", headers=NO_CACHE)
 
 
 PUBLIC_FILES = {
@@ -124,6 +131,25 @@ PUBLIC_FILES = {
     "apple-touch-icon.png": "image/png", "icon-192.png": "image/png", "icon-512.png": "image/png",
     "icon-maskable-512.png": "image/png",
 }
+
+
+DRIVER_OFFLINE_FILES = {
+    "driver-offline-sw.js": "application/javascript",
+    "driver-offline.js": "application/javascript",
+    "driver-offline.html": "text/html",
+}
+
+
+@app.get("/driver-offline-sw.js", include_in_schema=False)
+@app.get("/driver-offline.js", include_in_schema=False)
+@app.get("/driver-offline.html", include_in_schema=False)
+def serve_driver_offline_file(request: Request):
+    name = request.url.path.lstrip("/")
+    path = FRONTEND_DIST / name
+    if path.is_file():
+        headers = {**NO_CACHE, "X-Robots-Tag": NO_INDEX} if name.endswith(".html") else NO_CACHE
+        return FileResponse(str(path), media_type=DRIVER_OFFLINE_FILES[name], headers=headers)
+    raise HTTPException(status_code=404, detail="یافت نشد.")
 
 
 @app.get("/favicon.svg", include_in_schema=False)

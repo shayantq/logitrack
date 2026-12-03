@@ -61,12 +61,12 @@ export function TourProvider({ children }: { children: ReactNode }) {
 
   // بار اول: راهنمای اصلی؛ بعد از آن، راهنمای هر صفحه در اولین بازدید
   useEffect(() => {
-    if (active || autoDisabled()) return;
+    if (me.gs1_sample_notice || active || autoDisabled()) return;
     const next = mainTour && !state[mainTour.id] ? mainTour : pageTour && mainTour && state[mainTour.id] && !state[pageTour.id] ? pageTour : null;
     if (!next) return;
     const t = setTimeout(() => start(next), 900);       // صبر تا محتوای صفحه بارگذاری و انیمیشن ورودش تمام شود
     return () => clearTimeout(t);
-  }, [active, mainTour, pageTour, state, start]);
+  }, [active, mainTour, me.gs1_sample_notice, pageTour, state, start]);
 
   // با رفتن به صفحه دیگر، راهنمای صفحه قبلی بسته می‌شود (دیده‌شده حساب نمی‌شود)
   useEffect(() => { setActive(a => (a?.path ? null : a)); }, [location.pathname]);
@@ -75,7 +75,7 @@ export function TourProvider({ children }: { children: ReactNode }) {
   return (
     <TourContext.Provider value={value}>
       {children}
-      {active && createPortal(
+      {active && !me.gs1_sample_notice && createPortal(
         <TourOverlay tour={active} index={index} onIndex={setIndex} onFinish={finish} />, document.body)}
     </TourContext.Provider>
   );

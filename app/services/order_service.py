@@ -28,7 +28,7 @@ from app.models import (
     Shipment, StockReservation, User, Vehicle, Warehouse,
 )
 from app.models_productivity import CustomerRequest, DeliveryAttempt, DeliveryAttemptLine, DeliveryEvidence, DriverReturn
-from app.schemas.order import CustomerIn, OrderAssignRequest, OrderRequest, OrderStatusRequest, ResolveFailureRequest
+from app.schemas.order import CustomerIn, DeliveryOutcomeRequest, OrderAssignRequest, OrderRequest, OrderStatusRequest, ResolveFailureRequest
 from app.core.iran import fa_date, fa_digits, latin_digits, normalize_digits, normalize_persian_text
 from app.core.wms import AVAILABLE
 from app.services import (
@@ -82,11 +82,14 @@ def _new_tracking_code(db: Session) -> str:
                 return code
 
 
-def _add_history(db: Session, order: Order, from_status: str | None, to_status: str, user: User | None, note: str | None):
-    db.add(OrderStatusHistory(
+def _add_history(db: Session, order: Order, from_status: str | None, to_status: str,
+                 user: User | None, note: str | None) -> OrderStatusHistory:
+    history = OrderStatusHistory(
         organization_id=order.organization_id, order=order, from_status=from_status, to_status=to_status,
         changed_by_id=user.id if user else None, note=note, changed_at=datetime.now(timezone.utc),
-    ))
+    )
+    db.add(history)
+    return history
 
 
 def _upsert_customer(db: Session, organization_id: int, data: CustomerIn) -> Customer:
@@ -673,8 +676,9 @@ def _check_proof(db: Session, order: Order, details: OrderStatusRequest) -> None
 
 
 def _apply_status(db: Session, order: Order, new_status: str, user: User | None, note: str | None,
-                  details: OrderStatusRequest | None = None) -> None:
+                  details: OrderStatusRequest | None = None) -> DeliveryAttempt | None:
     old_status = order.status
+    dispatching_stock = new_status in ISSUE_STATUSES and order.stock_state == "reserved"
     order.status = new_status
     if new_status == 'failed':
         # تصمیم تازه لازم است؛ محموله‌ای که هنوز تحویل راننده نشده این سفارش را بار نمی‌زند
@@ -684,8 +688,7 @@ def _apply_status(db: Session, order: Order, new_status: str, user: User | None,
             order.shipment_id = None
     if new_status == 'delivered' and details is not None:
         _check_proof(db, order, details)
-    if new_status in ('delivered', 'failed'):
-        _record_attempt(db, order, new_status, details)
+    attempt = _record_attempt(db, order, new_status, details) if new_status in ('delivered', 'failed') else None
     if new_status in ISSUE_STATUSES:
         if order.stock_state == 'held':
             raise ConflictError(f"رزرو سفارش {order.tracking_code} به‌خاطر نگه‌داشت کیفی آزاد شده است؛ پیش از بارگیری رزرو دوباره بزنید.")
@@ -703,8 +706,12 @@ def _apply_status(db: Session, order: Order, new_status: str, user: User | None,
         # مسیر شهربه‌شهر با شروع حرکت ثابت می‌شود (مرحله ۱۰)
         from app.services import route_service
         route_service.freeze_route(db, order)
-    _add_history(db, order, old_status, new_status, user, note)
+    history = _add_history(db, order, old_status, new_status, user, note)
+    if dispatching_stock:
+        from app.services import epcis_service
+        epcis_service.record_shipping(db, order, history.changed_at, user)
     notification_service.order_event(db, order, new_status, user, note)
+    return attempt
 
 
 def apply_status(db: Session, order: Order, new_status: str, user: User | None, note: str | None) -> None:
@@ -712,11 +719,15 @@ def apply_status(db: Session, order: Order, new_status: str, user: User | None, 
     _apply_status(db, order, new_status, user, note)
 
 
-def update_order_status(db: Session, user: User, order_id: int, status_request: OrderStatusRequest) -> Order:
-    target_order = db.get(Order, order_id)
-    if target_order is None:
+def _lock_order_for_status(db: Session, order_id: int) -> Order:
+    order = db.query(Order).filter(Order.id == order_id).populate_existing().with_for_update().first()
+    if order is None:
         raise NotFoundError('سفارش یافت نشد.')
+    return order
 
+
+def _change_order_status(db: Session, user: User, target_order: Order, status_request: OrderStatusRequest,
+                         *, idempotency_key: str | None = None, request_hash: str | None = None) -> DeliveryAttempt | None:
     new_status = status_request.order_status
 
     if user.role == 'org_admin':
@@ -756,14 +767,44 @@ def update_order_status(db: Session, user: User, order_id: int, status_request: 
                                 "تا آن روز نمی‌توان آن را بارگیری یا تحویل کرد.")
 
     try:
-        _apply_status(db, target_order, new_status, user, status_request.note, status_request)
+        attempt = _apply_status(db, target_order, new_status, user, status_request.note, status_request)
+        if attempt is not None and idempotency_key:
+            attempt.driver_id = user.id
+            attempt.idempotency_key = idempotency_key
+            attempt.request_hash = request_hash
         if new_status == 'delivered':
             messaging.order_delivered(db, target_order, _organization_name(db, target_order))
         db.commit()
-        return get_order(db, user, target_order.id)
+        return attempt
     except Exception:
         db.rollback()
         raise
+
+
+def update_order_status(db: Session, user: User, order_id: int, status_request: OrderStatusRequest) -> Order:
+    _change_order_status(db, user, _lock_order_for_status(db, order_id), status_request)
+    return get_order(db, user, order_id)
+
+
+def record_delivery_outcome(db: Session, user: User, order_id: int, data: DeliveryOutcomeRequest,
+                            idempotency_key: str) -> DeliveryAttempt:
+    if user.role != 'driver':
+        raise ForbiddenError()
+    order = _lock_order_for_status(db, order_id)
+    digest = stock_document_service.request_hash("delivery-outcome", data.model_dump(mode="json"))
+    previous = db.query(DeliveryAttempt).filter(DeliveryAttempt.order_id == order.id,
+                                                DeliveryAttempt.idempotency_key == idempotency_key).first()
+    if previous is not None:
+        if previous.driver_id != user.id:
+            raise NotFoundError("این تلاش تحویل یافت نشد.")
+        if previous.request_hash != digest:
+            raise stock_document_service.IdempotencyConflictError()
+        return previous
+    if not _driver_owns_order(db, user, order):
+        raise ForbiddenError('این سفارش به شما اختصاص داده نشده است.')
+    if data.expected_attempt_no != (order.delivery_attempt_count or 0) + 1:
+        raise ConflictError("تلاش تحویل سفارش تغییر کرده است. وضعیت فعلی سفارش را بررسی کنید.")
+    return _change_order_status(db, user, order, data, idempotency_key=idempotency_key, request_hash=digest)
 
 
 def hold_for_quality(db: Session, user: User, order: Order, reservation: StockReservation, reason: str) -> None:

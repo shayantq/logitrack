@@ -114,6 +114,11 @@ class DeliveryLineIn(BaseModel):
 OrderStatusRequest.model_rebuild()
 
 
+class DeliveryOutcomeRequest(OrderStatusRequest):
+    order_status: Literal["delivered", "failed"]
+    expected_attempt_no: int = Field(ge=1)
+
+
 class ResolveFailureRequest(BaseModel):
     resolution: Literal["redeliver", "return_to_warehouse", "dispute"]
     note: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]] = None

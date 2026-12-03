@@ -48,6 +48,7 @@ class DeliveryAttempt(TenantScoped, Base):
     __tablename__ = "delivery_attempts"
     __table_args__ = (
         UniqueConstraint("order_id", "attempt_no", name="uq_delivery_attempts_order_no"),
+        UniqueConstraint("order_id", "idempotency_key", name="uq_delivery_attempts_order_key"),
         CheckConstraint("outcome IN ('delivered', 'failed')", name="ck_delivery_attempts_outcome"),
         CheckConstraint("recipient_role IS NULL OR recipient_role IN ('self', 'family', 'colleague', 'guard', 'other')",
                         name="ck_delivery_attempts_recipient_role"),
@@ -62,6 +63,8 @@ class DeliveryAttempt(TenantScoped, Base):
     id = Column(Integer, primary_key=True, index=True)
     order_id = Column(Integer, ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
     attempt_no = Column(Integer, nullable=False)
+    idempotency_key = Column(String(64), nullable=True)
+    request_hash = Column(String(64), nullable=True)
     driver_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     vehicle_id = Column(Integer, ForeignKey("vehicles.id", ondelete="SET NULL"), nullable=True)
     outcome = Column(String(16), nullable=False)
@@ -108,6 +111,7 @@ class DeliveryEvidence(TenantScoped, Base):
     """
     __tablename__ = "delivery_evidence"
     __table_args__ = (
+        UniqueConstraint("attempt_id", "idempotency_key", name="uq_delivery_evidence_attempt_key"),
         CheckConstraint("delivery_method IN ('handed_to_recipient', 'left_at_door', 'other', 'unrecorded')", name="ck_delivery_evidence_method"),
         CheckConstraint("delivery_method = 'unrecorded' OR (uploaded_by_id IS NOT NULL AND uploaded_at IS NOT NULL AND media_type IS NOT NULL "
                         "AND size_bytes IS NOT NULL AND sha256 IS NOT NULL)", name="ck_delivery_evidence_recorded"),
@@ -116,6 +120,8 @@ class DeliveryEvidence(TenantScoped, Base):
     id = Column(Integer, primary_key=True)
     attempt_id = Column(Integer, ForeignKey("delivery_attempts.id", ondelete="RESTRICT"), nullable=False, index=True)
     storage_key = Column(String(255), nullable=False, unique=True)
+    idempotency_key = Column(String(64), nullable=True)
+    request_hash = Column(String(64), nullable=True)
     photo_type = Column(String(16), nullable=True)
     delivery_method = Column(String(24), nullable=False)
     media_type = Column(String(32), nullable=True)

@@ -6,11 +6,11 @@ export type MarketingKey = "solutions" | "industries" | "features" | "integratio
 
 interface Item { title: string; text: string; link?: { to: string; label: string } }
 interface Section { title: string; text?: string; items: Item[]; negative?: boolean }
-interface Page { title: string; eyebrow: string; heading: string; lead: string; sections: Section[] }
+interface Page { eyebrow: string; heading: string; lead: string; sections: Section[] }
 
 export const MARKETING_PAGES: Record<MarketingKey, Page> = {
   solutions: {
-    title: "راهکارها", eyebrow: "راهکارها", heading: "از رسید کالا تا تحویل، در یک سامانه",
+    eyebrow: "راهکارها", heading: "از رسید کالا تا تحویل، در یک سامانه",
     lead: "پسینه انبار، ناوگان، سفارش و حساب راننده را به هم وصل می‌کند تا هر بخش همان عددی را ببیند که بخش دیگر ثبت کرده است.",
     sections: [{
       title: "چه مشکلی را حل می‌کند",
@@ -23,7 +23,7 @@ export const MARKETING_PAGES: Record<MarketingKey, Page> = {
     }],
   },
   industries: {
-    title: "صنایع", eyebrow: "صنایع", heading: "برای کسب‌وکاری که کالا جابه‌جا می‌کند",
+    eyebrow: "صنایع", heading: "برای کسب‌وکاری که کالا جابه‌جا می‌کند",
     lead: "این‌ها کاربردهایی است که قابلیت‌های فعلی پسینه پوشش می‌دهد، نه فهرست مشتریان.",
     sections: [{
       title: "کاربرد در هر حوزه",
@@ -37,7 +37,7 @@ export const MARKETING_PAGES: Record<MarketingKey, Page> = {
     }],
   },
   features: {
-    title: "قابلیت‌ها", eyebrow: "قابلیت‌ها", heading: "چیزهایی که همین امروز در محصول هست",
+    eyebrow: "قابلیت‌ها", heading: "چیزهایی که همین امروز در محصول هست",
     lead: "هر نقش صفحه خانه و صف کار خودش را دارد. فهرست زیر را می‌توانید در نسخه آزمایشی ببینید.",
     sections: [
       { title: "انبار", items: [
@@ -60,7 +60,7 @@ export const MARKETING_PAGES: Record<MarketingKey, Page> = {
     ],
   },
   integrations: {
-    title: "یکپارچگی", eyebrow: "یکپارچگی", heading: "سرویس‌هایی که واقعاً وصل‌اند",
+    eyebrow: "یکپارچگی", heading: "سرویس‌هایی که واقعاً وصل‌اند",
     lead: "این فهرست کوتاه است چون فقط چیزی را می‌نویسیم که پشتیبانی می‌شود.",
     sections: [
       { title: "پشتیبانی‌شده", items: [
@@ -78,7 +78,7 @@ export const MARKETING_PAGES: Record<MarketingKey, Page> = {
     ],
   },
   security: {
-    title: "امنیت و پایداری", eyebrow: "امنیت و پایداری", heading: "چه می‌کنیم و چه تضمینی نمی‌دهیم",
+    eyebrow: "امنیت و پایداری", heading: "چه می‌کنیم و چه تضمینی نمی‌دهیم",
     lead: "این صفحه سازوکارهای موجود را توضیح می‌دهد. گواهی‌نامه امنیتی نداریم و درصد آماده‌به‌کار قول نمی‌دهیم.",
     sections: [
       { title: "دسترسی و داده", items: [
@@ -95,7 +95,7 @@ export const MARKETING_PAGES: Record<MarketingKey, Page> = {
     ],
   },
   guide: {
-    title: "راهنما و آموزش", eyebrow: "راهنما", heading: "هر نقش از کجا شروع کند",
+    eyebrow: "راهنما", heading: "هر نقش از کجا شروع کند",
     lead: "قدم‌های اول هر نقش. برای پرسش‌های رایج صفحه سوالات متداول را ببینید.",
     sections: [
       { title: "شروع کار سازمان", items: [

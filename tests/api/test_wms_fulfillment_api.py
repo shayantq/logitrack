@@ -4,6 +4,9 @@ API اجرای سفارش (فصل ۱۱ تا ۱۵): سفارش معوق، پیک�
 """
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from sqlalchemy import text
+
 from tests.api.test_wms_api import env  # noqa: F401 -- fixture مشترک دو سازمان
 from tests.factories import order_payload
 
@@ -101,3 +104,55 @@ def test_transfer_replenishment_abc_and_dispositions_over_http(env):  # noqa: F8
     assert len(client.get("/dispositions/", headers=a["manager"]).json()) == 1
     assert client.get("/dispositions/", headers=t["b"]["admin"]).json() == []
     assert client.get("/picking/lists", headers=a["driver"]).status_code == 403
+
+
+@pytest.mark.parametrize("with_staging,legacy", [(False, False), (True, False), (True, True)])
+def test_pick_scan_replays_without_recording_additional_work(env, api_env, with_staging, legacy):  # noqa: F811
+    client, tenants = env
+    a = tenants["a"]
+    shelf = _bin(client, a, "A-03")
+    moved = client.post("/inventory/location-moves", headers=a["manager"],
+                        json={"product_id": a["product"], "to_location_id": shelf["id"], "quantity": 10})
+    assert moved.status_code == 201, moved.text
+    order = client.post("/orders/", headers=a["admin"], json=order_payload(a["product"], a["vehicle"], quantity=10))
+    assert order.status_code == 201, order.text
+    staging_id = _bin(client, a, "STG", "staging")["id"] if with_staging else None
+    created = client.post("/picking/lists", headers=a["manager"], json={
+        "strategy": "single", "order_ids": [order.json()["id"]], "staging_location_id": staging_id})
+    assert created.status_code == 201, created.text
+    pick_list = created.json()
+    [line] = pick_list["lines"]
+    url = f"/picking/lines/{line['id']}/pick"
+    first_key = {"Idempotency-Key": "pick-queued-partial"}
+    last_key = {"Idempotency-Key": "pick-queued-final"}
+    first = {"source_scan": shelf["barcode"], "product_scan": "RICE", "quantity": 3}
+    last = {**first, "quantity": 7}
+    headers = {**a["manager"], **first_key}
+
+    rejected = client.post(url, headers=headers, json={**first, "product_scan": "WRONG"})
+    assert rejected.status_code == 422, rejected.text
+    response = client.post(url, headers=headers, json=first)
+    assert response.status_code == 200 and response.json()["picked_quantity"] == 3, response.text
+    if legacy:
+        # Prior releases kept the key on the staging document only.
+        with api_env[1].begin() as db:
+            db.execute(text("UPDATE domain_events SET idempotency_key = NULL, request_hash = NULL WHERE idempotency_key = :key"),
+                       {"key": first_key["Idempotency-Key"]})
+    replay = client.post(url, headers=headers, json=first)
+    assert replay.status_code == 200 and replay.json()["picked_quantity"] == 3, replay.text
+
+    assert client.post(url, headers=headers, json=last).status_code == 409
+    assert client.post(url, headers={**a["admin"], **first_key}, json=first).status_code == 409
+    assert client.post(url, headers={**tenants["b"]["admin"], **first_key}, json=first).status_code == 404
+
+    for key, body in [(last_key, last), (first_key, first), (last_key, last)]:
+        response = client.post(url, headers={**a["manager"], **key}, json=body)
+        assert response.status_code == 200, response.text
+        assert (response.json()["status"], response.json()["picked_quantity"]) == ("picked", 10)
+
+    events = client.get("/wms/events", headers=a["admin"], params={
+        "event_type": "pick.line.picked", "aggregate_id": pick_list["id"]}).json()
+    assert [event["payload"]["quantity"] for event in events] == [3, 7]
+    documents = client.get("/inventory/documents", headers=a["manager"], params={"doc_type": "pick"}).json()
+    assert len(documents) == (2 if with_staging else 0)
+    assert client.get("/inventory/ledger-check", headers=a["admin"]).json()["ok"] is True

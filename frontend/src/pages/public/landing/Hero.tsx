@@ -2,7 +2,7 @@
  * بخش آغازین: شهر سه‌بعدی ثابت می‌ماند و با اسکرول، ون از انبار تا مشتری می‌رود؛
  * متن هر مرحله به‌جای اسکرول شدن، جای مرحله قبل ظاهر می‌شود و کارت سفر پر می‌شود.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft, Check, ChevronsDown, CircleCheck, Package, Truck, Warehouse, type LucideIcon } from "lucide-react";
 import { BRAND } from "@/brand";
@@ -11,6 +11,11 @@ import { faNumber } from "@/lib/format";
 import { RequestAccessLink } from "@/components/RequestAccessLink";
 import { buttonClass, cn } from "@/ui/primitives";
 import type { CityScene } from "../city/CityScene";
+import { cityFrame } from "../city/cityFrame";
+import wideDay from "../city/preview-wide-light.webp";
+import wideNight from "../city/preview-wide-dark.webp";
+import portraitDay from "../city/preview-portrait-light.webp";
+import portraitNight from "../city/preview-portrait-dark.webp";
 import { TRIAL_DAYS } from "../content/pricing";
 import { range, useInView, useReducedMotion, useScrubProgress } from "../motion";
 
@@ -30,6 +35,42 @@ const ROUTE_KM = 12.4;
 const kmLeft = (u: number) => { const km = (1 - u) * ROUTE_KM; return km < 1 && km > 0 ? "کمتر از ۱" : faNumber(Math.round(km)); };
 const VALUE_POINTS = ["موجودی انبار، همیشه دقیق", "پیگیری لحظه‌ای هر سفارش", "پنل موبایل برای رانندگان"];
 const TRIP_MIN = 33;
+// Capture the whole horizontal span of the wide city. The portrait uses the widest orthographic view for that frame.
+const WIDE_PREVIEW = { width: 3600, height: 900, light: wideDay, dark: wideNight };
+const PORTRAIT_PREVIEW = { width: 495, height: 900, light: portraitDay, dark: portraitNight };
+
+function CityPreview({ theme, live, imageRef }: { theme: "light" | "dark"; live: boolean; imageRef: RefObject<HTMLImageElement> }) {
+  const layer = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const element = layer.current;
+    if (!element) return;
+    const measure = ({ width, height }: DOMRectReadOnly) => {
+      if (!width || !height) return;
+      setSize(old => old?.width === width && old.height === height ? old : { width, height });
+    };
+    measure(element.getBoundingClientRect());
+    const resize = new ResizeObserver(([entry]) => measure(entry.contentRect));
+    resize.observe(element);
+    return () => resize.disconnect();
+  }, []);
+
+  const frame = size && cityFrame(size.width, size.height);
+  const asset = frame?.wide ? WIDE_PREVIEW : PORTRAIT_PREVIEW;
+  const captured = cityFrame(asset.width, asset.height);
+  const scale = size && frame ? (size.height / frame.worldHeight) / (asset.height / captured.worldHeight) : 1;
+  return (
+    <div ref={layer} data-testid="city-preview" className={cn("absolute inset-0 transition-opacity duration-500", live ? "opacity-0" : "opacity-100")}>
+      {frame && <img ref={imageRef} src={asset[theme]} alt="" decoding="async" fetchPriority="high"
+        width={asset.width} height={asset.height} className="absolute max-w-none"
+        style={{
+          width: asset.width * scale, height: asset.height * scale,
+          left: `${frame.anchorX * 100}%`, top: `${frame.anchorY * 100}%`,
+          transform: `translate(${-captured.anchorX * 100}%, ${-captured.anchorY * 100}%)`,
+        }} />}
+    </div>
+  );
+}
 
 /** پیشرفت اسکرول بخش ← پیشرفت صحنه: ۸٪ اول صحنه توقف درِ انبار است */
 function sceneProgress(p: number) {
@@ -40,43 +81,63 @@ export function Hero() {
   const section = useRef<HTMLElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const sticky = useRef<HTMLDivElement>(null);
+  const preview = useRef<HTMLImageElement>(null);
   const labels = { warehouse: useRef<HTMLDivElement>(null), customer: useRef<HTMLDivElement>(null), van: useRef<HTMLDivElement>(null) };
   const scene = useRef<CityScene | null>(null);
+  const [started, setStarted] = useState(false);
   const [ready, setReady] = useState(false);
-  const [failed, setFailed] = useState(false);
   const reduced = useReducedMotion();
   const { resolved } = useTheme();
   const theme = useRef(resolved);
   const visible = useInView(sticky);
-  const [progress, setProgress] = useState(reduced ? 0.6 : 0);
+  const rawProgress = useRef(0);
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const progress = reduced ? 0 : scrollProgress;
+  const live = ready && !reduced;
 
   useLayoutEffect(() => {
     theme.current = resolved;
     scene.current?.setTheme(resolved);
   }, [resolved]);
 
-  // Three.js فقط در این صفحه و به‌صورت تنبل بارگذاری می‌شود
+  // Give the visible preview a paint before requesting the heavier scene automatically.
   useEffect(() => {
+    if (reduced || started || !visible) return;
+    let cancelled = false;
+    let frame = 0;
+    void Promise.resolve(preview.current?.decode()).catch(() => undefined).then(() => {
+      if (cancelled) return;
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => {
+          const bounds = sticky.current?.getBoundingClientRect();
+          if (bounds && bounds.bottom > 0 && bounds.top < window.innerHeight) setStarted(true);
+        });
+      });
+    });
+    return () => { cancelled = true; cancelAnimationFrame(frame); };
+  }, [reduced, started, visible]);
+
+  useEffect(() => {
+    if (!started || reduced) {
+      setReady(false);
+      return;
+    }
     let cancelled = false;
     import("../city/CityScene").then(({ CityScene }) => {
       if (cancelled || !canvas.current) return;
-      try {
-        scene.current = new CityScene(canvas.current, { warehouse: labels.warehouse.current, customer: labels.customer.current, van: labels.van.current }, theme.current);
-        scene.current.setProgress(sceneProgress(reduced ? 0.6 : 0));
-        setReady(true);
-      } catch {
-        setFailed(true); // مرورگر بدون WebGL
-      }
-    }).catch(() => setFailed(true));
+      scene.current = new CityScene(canvas.current, { warehouse: labels.warehouse.current, customer: labels.customer.current, van: labels.van.current }, theme.current);
+      scene.current.setProgress(sceneProgress(rawProgress.current));
+      setReady(true);
+    }).catch(() => { /* Keep the preview if the download or WebGL initialization fails. */ });
     return () => { cancelled = true; scene.current?.dispose(); scene.current = null; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reduced, started]);
 
   useEffect(() => { scene.current?.setRunning(visible && !reduced); }, [visible, reduced, ready]);
 
   useScrubProgress(section, p => {
+    rawProgress.current = p;
     scene.current?.setProgress(sceneProgress(p));
-    setProgress(Math.round(p * 400) / 400);
+    setScrollProgress(Math.round(p * 400) / 400);
   }, { smooth: 0.8, disabled: reduced });
 
   const stageIndex = STAGES.reduce((last, s, i) => (progress >= s.at ? i : last), -1);
@@ -86,13 +147,15 @@ export function Hero() {
   return (
     <section ref={section} id="hero" data-section="سفر یک سفارش" className={cn("relative", reduced ? "h-svh" : "h-[460vh]")}>
       <div ref={sticky} className="sticky top-0 h-svh overflow-hidden bg-bg">
-        <canvas ref={canvas} aria-hidden="true"
-          className={cn("absolute inset-0 size-full [mask-image:linear-gradient(to_bottom,black_74%,transparent)] transition-opacity duration-1000", ready ? "opacity-100" : "opacity-0")}
-          data-testid="city-canvas" />
-        {failed && <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_40%,var(--brand-soft),transparent_60%)]" />}
+        <div className="pointer-events-none absolute inset-0 [mask-image:linear-gradient(to_bottom,black_74%,transparent)]" aria-hidden="true">
+          {started && !reduced && <canvas ref={canvas} aria-hidden="true"
+            className={cn("absolute inset-0 size-full", live ? "opacity-100" : "opacity-0")}
+            data-testid="city-canvas" />}
+          <CityPreview theme={resolved} live={live} imageRef={preview} />
+        </div>
 
         {/* برچسب‌های شناور روی صحنه — مکانشان را خود صحنه تنظیم می‌کند */}
-        <div className={cn("pointer-events-none absolute inset-0 transition-opacity duration-700", ready ? "opacity-100" : "opacity-0")} aria-hidden="true">
+        <div className={cn("pointer-events-none absolute inset-0 transition-opacity duration-700", live ? "opacity-100" : "opacity-0")} aria-hidden="true">
           <div ref={labels.warehouse} className="absolute left-0 top-0 hidden md:block">
             <MapChip tone="brand" icon={Warehouse}>انبار مرکزی</MapChip>
           </div>

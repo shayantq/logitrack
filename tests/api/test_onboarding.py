@@ -3,11 +3,12 @@
 و پروفایل/لوگوی سازمان.
 """
 import base64
+import re
 from datetime import timedelta
 
 import pytest
 
-from app.core import storage
+from app.core import gs1_samples, storage
 from app.core.rate_limit import organization_request_limiter
 from app.core.security import bcrypt_context, create_access_token
 from app.core.tenancy import set_tenant
@@ -265,6 +266,8 @@ def test_approve_creates_organization_with_profile_and_admin(env):
     profile = client.get("/organization/profile", headers={"Authorization": f"Bearer {token}"}).json()
     assert profile["legal_name"] == "شرکت بازرگانی نمونه"
     assert profile["monthly_order_volume"] == "100-1000"
+    assert re.fullmatch(r"952[0-9]{9}", org.gs1_sample_prefix)
+    assert client.get("/users/me", headers={"Authorization": f"Bearer {token}"}).json()["gs1_sample_notice"] == org.gs1_sample_prefix
 
     status = client.get(f"/organization-requests/status/{code}").json()
     assert status["status"] == "approved"
@@ -273,6 +276,41 @@ def test_approve_creates_organization_with_profile_and_admin(env):
     again = client.post(f"/platform/organization-requests/{request_id}/approve", json={"slug": "other"},
                         headers=_auth(platform_admin))
     assert again.status_code == 400
+
+
+def test_new_and_existing_organizations_get_unique_sample_codes_and_admin_notices(env, monkeypatch):
+    client, db, platform_admin, _, existing, existing_admin, manager = env
+    notices = "/users/me/gs1-sample/acknowledge"
+    old_prefix = existing.gs1_sample_prefix
+    assert re.fullmatch(r"952[0-9]{9}", old_prefix)
+    assert client.get("/users/me", headers=_auth(existing_admin)).json()["gs1_sample_notice"] == old_prefix
+    assert client.get("/users/me", headers=_auth(manager)).json()["gs1_sample_notice"] is None
+    assert client.post(notices, headers=_auth(manager)).status_code == 403
+
+    occupied = int(old_prefix[3:])
+    available = (occupied + 1) % (10**9)
+    draws = iter([occupied, available])
+    monkeypatch.setattr(gs1_samples.secrets, "randbelow", lambda _: next(draws))
+    payload = {
+        "name": "شرکت چاپ آزمایشی", "slug": "gs1-new-company",
+        "admin": {"username": "gs1_new_admin", "email": "gs1new@example.com", "password": "Sample-Pass-2026"},
+    }
+    response = client.post("/platform/organizations", headers=_auth(platform_admin), json=payload)
+    assert response.status_code == 201, response.text
+    new_org = db.get(Organization, response.json()["id"])
+    assert new_org.gs1_company_prefix is None
+    assert new_org.gs1_sample_prefix == f"952{available:09d}"
+
+    set_tenant(db, new_org.id)
+    new_admin = db.query(User).filter(User.username == "gs1_new_admin").one()
+    auth = _auth(new_admin)
+    set_tenant(db, None)
+    assert client.get("/users/me", headers=auth).json()["gs1_sample_notice"] == new_org.gs1_sample_prefix
+    assert client.get("/labels/gs1", headers=auth).json()["sample_prefix"] == new_org.gs1_sample_prefix
+    assert client.post(notices, headers=auth).status_code == 204
+    assert client.post(notices, headers=auth).status_code == 204
+    assert client.get("/users/me", headers=auth).json()["gs1_sample_notice"] is None
+    assert client.get("/users/me", headers=_auth(existing_admin)).json()["gs1_sample_notice"] == old_prefix
 
 
 def test_approve_with_explicit_credentials_and_conflicts(env):

@@ -99,7 +99,7 @@ function ScanDialog({ onClose }: { onClose: () => void }) {
   const submit = (e: FormEvent) => { e.preventDefault(); resolve(code); };
   return (
     <Modal open onClose={onClose} title="اسکن بارکد / QR" testId="scan-modal"
-      description="کالا، محل، بسته، سفارش، سند یا بچ — با دوربین، اسکنر یا تایپ دستی.">
+      description="کالا، محل، بسته (SSCC)، سفارش، سند یا بچ را با دوربین، اسکنر یا ورود دستی باز کنید.">
       <form onSubmit={submit} className="space-y-3">
         <div className="flex gap-2">
           <Input autoFocus dir="ltr" value={code} onChange={e => setCode(e.target.value)} placeholder="کد را اسکن یا تایپ کنید"

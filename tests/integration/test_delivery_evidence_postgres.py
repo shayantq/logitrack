@@ -1,5 +1,7 @@
 """تغییرناپذیری مدرک تحویل روی PostgreSQL واقعی: تریگر UPDATE و DELETE را رد می‌کند و کلید RESTRICT جلوی حذف والد را می‌گیرد."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import Barrier
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -9,7 +11,8 @@ from sqlalchemy.orm import sessionmaker
 from app.core.tenancy import set_tenant
 from app.models import Order, Organization, Product, RoleEnum, User, Vehicle
 from app.models_productivity import DeliveryAttempt, DeliveryEvidence, DeliveryEvidenceEvent
-from app.services import order_service, stock_ledger
+from app.schemas.order import DeliveryOutcomeRequest, OrderStatusRequest
+from app.services import delivery_service, order_service, stock_ledger
 from tests.factories import default_warehouse, order_request
 from tests.integration.conftest import TEST_DATABASE_URL
 
@@ -78,6 +81,50 @@ def test_evidence_rows_reject_changes(record, statement):
         db.execute(text(statement), data)
     db.rollback()
     db.close()
+
+
+def test_concurrent_replays_keep_one_new_attempt_and_one_file(record, tmp_path, monkeypatch):
+    factory, org_id, data = record
+    monkeypatch.setattr("app.core.storage.MEDIA_ROOT", tmp_path)
+    order_id = data["order_id"]
+    with factory() as db:
+        set_tenant(db, org_id)
+        order = db.get(Order, order_id)
+        driver_id = db.get(Vehicle, order.vehicle_id).driver_id
+        driver = db.get(User, driver_id)
+        order.delivery_attempt_count = 1
+        db.commit()
+        for state in ("picked_up", "in_transit"):
+            order_service.update_order_status(db, driver, order_id, OrderStatusRequest(order_status=state))
+
+    def replay_twice(send):
+        start = Barrier(2)
+
+        def replay():
+            with factory() as db:
+                set_tenant(db, org_id)
+                actor = db.get(User, driver_id)
+                start.wait(timeout=5)
+                return send(db, actor)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.submit(replay), pool.submit(replay)
+            return first.result(timeout=12), second.result(timeout=12)
+
+    outcome = DeliveryOutcomeRequest(order_status="delivered", expected_attempt_no=2, recipient_name="گیرنده", recipient_role="guard")
+    key = "pg-delivery-replay"
+    first, second = replay_twice(lambda db, actor: order_service.record_delivery_outcome(db, actor, order_id, outcome, key).id)
+    assert first == second
+
+    photo = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    first_photo, second_photo = replay_twice(lambda db, actor: delivery_service.save_photo(
+        db, actor, order_id, 2, photo, "delivery", "handed_to_recipient", idempotency_key=key))
+    assert first_photo["evidence"] == second_photo["evidence"]
+    assert len(first_photo["evidence"]) == len(list(tmp_path.rglob("*.png"))) == 1
+    with factory() as db:
+        set_tenant(db, org_id)
+        assert db.query(DeliveryAttempt).filter_by(order_id=order_id).count() == 2
+        assert db.query(DeliveryEvidence).filter_by(attempt_id=first).count() == 1
 
 
 def test_parent_attempt_cannot_be_deleted(record):

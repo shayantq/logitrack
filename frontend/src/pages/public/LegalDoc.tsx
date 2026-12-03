@@ -31,7 +31,7 @@ export function LegalDoc({ clauses, title, heading, lead, updated, prefix }: {
   }, [clauses]);
 
   return (
-    <InfoLayout title={title} testId={`${prefix}-page`} eyebrow={title} heading={heading} lead={lead}
+    <InfoLayout testId={`${prefix}-page`} eyebrow={title} heading={heading} lead={lead}
       hero={
         <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
           <span className="inline-flex items-center gap-2 rounded-full border border-border bg-surface px-3.5 py-1.5"><FileText className="size-4 text-brand" />آخرین به‌روزرسانی: {updated}</span>

@@ -37,11 +37,13 @@ class LabelPrint(TenantScoped, Base):
         CheckConstraint("label_type IN ('product', 'location', 'package')", name="ck_label_prints_type"),
         CheckConstraint("copies > 0 AND copies <= 500", name="ck_label_prints_copies"),
         CheckConstraint("NOT is_reprint OR reason IS NOT NULL", name="ck_label_prints_reason"),
+        CheckConstraint("label_format = 'legacy' OR (label_format = 'gs1' AND label_type = 'package')", name="ck_label_prints_format"),
         Index("ix_label_prints_target", "organization_id", "label_type", "target_id"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
     label_type = Column(String(16), nullable=False)
+    label_format = Column(String(8), nullable=False, server_default="legacy")
     target_id = Column(Integer, nullable=False)
     target_code = Column(String(64), nullable=False)
     copies = Column(Integer, nullable=False)

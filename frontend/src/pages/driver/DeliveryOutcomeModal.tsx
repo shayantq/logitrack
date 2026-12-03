@@ -4,11 +4,13 @@
  * ناموفق: دلیل (الزامی)، یادداشت و پیشنهاد زمان تلاش بعدی.
  */
 import { useState, type FormEvent } from "react";
-import { api, errorMessage, unwrap, type Schemas } from "@/api/client";
+import { ApiError, errorMessage, type Schemas } from "@/api/client";
 import { useToast } from "@/components/Toast";
-import { compressImage, uploadWithProgress } from "@/lib/driver";
+import { compressImage } from "@/lib/driver";
 import { Modal } from "@/ui/overlays";
 import { Button, Field, Input, Select, Textarea } from "@/ui/primitives";
+import { useDeliveryOutbox } from "./DeliveryOutboxProvider";
+import type { DeliveryPhoto } from "./deliveryOutbox";
 
 type Order = Schemas["OrderResponse"];
 export type Outcome = "delivered" | "failed";
@@ -21,8 +23,9 @@ const FAILURE_REASONS = [
 type Role = (typeof RECIPIENT_ROLES)[number][0];
 type Reason = (typeof FAILURE_REASONS)[number][0];
 
-export function DeliveryOutcomeModal({ order, outcome, onClose, onSaved }: { order: Order; outcome: Outcome | null; onClose: () => void; onSaved: () => void }) {
+export function DeliveryOutcomeModal({ order, outcome, onClose }: { order: Order; outcome: Outcome; onClose: () => void }) {
   const toast = useToast();
+  const { enqueue } = useDeliveryOutbox();
   const [recipient, setRecipient] = useState(order.recipient_name ?? "");
   const [role, setRole] = useState<Role>("self");
   const [issue, setIssue] = useState("");
@@ -30,7 +33,7 @@ export function DeliveryOutcomeModal({ order, outcome, onClose, onSaved }: { ord
   const [note, setNote] = useState("");
   const [nextAt, setNextAt] = useState("");
   const [photo, setPhoto] = useState<File | null>(null);
-  const [method, setMethod] = useState("");
+  const [method, setMethod] = useState<DeliveryPhoto["method"] | "">("");
   const [methodNote, setMethodNote] = useState("");
   const [partial, setPartial] = useState(false);
   const [lines, setLines] = useState<Record<number, { quantity: string; reason: string }>>({});
@@ -39,25 +42,25 @@ export function DeliveryOutcomeModal({ order, outcome, onClose, onSaved }: { ord
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     try {
-      const saved = await unwrap(api.PUT("/orders/{order_id}/status", {
-        params: { path: { order_id: order.id } },
-        body: delivered
-          ? { order_status: "delivered", recipient_name: recipient || null, recipient_role: role, exception_note: issue || null, note: null,
-              delivery_lines: partial ? Object.entries(lines).filter(([id, l]) => l.quantity !== "" && Number(l.quantity) < (order.items.find(i => i.id === Number(id))?.quantity ?? 0))
-                .map(([id, l]) => ({ item_id: Number(id), delivered_quantity: Number(l.quantity), reason: l.reason })) : null }
-          : { order_status: "failed", failure_reason: reason as Reason, note: note || null, next_attempt_at: nextAt ? new Date(nextAt).toISOString() : null },
-      }));
+      let evidence: DeliveryPhoto | null = null;
       if (delivered && photo) {
-        const blob = await compressImage(photo);
-        const type = issue ? "damage" : "delivery";
-        // وضعیت ثبت شده؛ شکست آپلود عکس نباید راننده را برای ثبت دوباره نگه دارد
-        await uploadWithProgress(`/orders/${order.id}/attempts/${saved.delivery_attempt_count}/photo?photo_type=${type}`, blob, photo.name, () => {}, { delivery_method: method, ...(method === "other" ? { method_note: methodNote } : {}) })
-          .catch(e => toast.error(`تحویل ثبت شد ولی عکس بارگذاری نشد: ${errorMessage(e)}`));
+        if (!method || (method === "other" && methodNote.trim().length < 3)) throw new ApiError("روش تحویل و در صورت نیاز توضیح آن را وارد کنید.");
+        const file = await compressImage(photo);
+        if (!file.size || file.size > 5 * 1024 * 1024) throw new ApiError("عکس باید حداکثر ۵ مگابایت و غیرخالی باشد.");
+        evidence = { file, type: issue ? "damage" : "delivery", method, note: method === "other" ? methodNote.trim() : undefined };
       }
-      toast.success(delivered ? "تحویل ثبت شد." : "تحویل ناموفق ثبت شد؛ سازمان درباره ادامه کار تصمیم می‌گیرد.");
-      onSaved();
+      const expected_attempt_no = order.delivery_attempt_count + 1;
+      const body: Schemas["DeliveryOutcomeRequest"] = delivered
+        ? { expected_attempt_no, order_status: "delivered", recipient_name: recipient || null, recipient_role: role, exception_note: issue || null, note: null,
+            delivery_lines: partial ? Object.entries(lines).filter(([id, l]) => l.quantity !== "" && Number(l.quantity) < (order.items.find(i => i.id === Number(id))?.quantity ?? 0))
+              .map(([id, l]) => ({ item_id: Number(id), delivered_quantity: Number(l.quantity), reason: l.reason })) : null }
+        : { expected_attempt_no, order_status: "failed", failure_reason: reason as Reason, note: note || null, next_attempt_at: nextAt ? new Date(nextAt).toISOString() : null };
+      await enqueue({ orderId: order.id, trackingCode: order.tracking_code, body, photo: evidence });
+      if (navigator.onLine === false) toast.success("در صف ارسال ذخیره شد و پس از اتصال فرستاده می‌شود.");
+      onClose();
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
@@ -66,9 +69,9 @@ export function DeliveryOutcomeModal({ order, outcome, onClose, onSaved }: { ord
   };
 
   return (
-    <Modal open={!!outcome} onClose={onClose} title={delivered ? "ثبت تحویل" : "ثبت تحویل ناموفق"} testId="outcome-modal"
+    <Modal open onClose={() => { if (!busy) onClose(); }} closeDisabled={busy} title={delivered ? "ثبت تحویل" : "ثبت تحویل ناموفق"} testId="outcome-modal"
       footer={<>
-        <Button variant="ghost" onClick={onClose}>انصراف</Button>
+        <Button variant="ghost" onClick={onClose} disabled={busy}>انصراف</Button>
         <Button type="submit" form="outcome-form" loading={busy} variant={delivered ? "primary" : "danger"} disabled={!delivered && !reason} data-testid="outcome-save">
           {delivered ? "ثبت تحویل" : "ثبت ناموفق"}
         </Button>
@@ -85,7 +88,7 @@ export function DeliveryOutcomeModal({ order, outcome, onClose, onSaved }: { ord
             <Input type="file" accept="image/*" capture="environment" onChange={e => setPhoto(e.target.files?.[0] ?? null)} data-testid="outcome-photo" />
           </Field>
           {photo && <Field label="روش تحویل">
-            <Select required value={method} onChange={e => setMethod(e.target.value)} data-testid="outcome-method">
+            <Select required value={method} onChange={e => setMethod(e.target.value as DeliveryPhoto["method"] | "")} data-testid="outcome-method">
               <option value="">انتخاب کنید</option>
               <option value="handed_to_recipient">تحویل به گیرنده</option>
               <option value="left_at_door">گذاشتن پشت در</option>

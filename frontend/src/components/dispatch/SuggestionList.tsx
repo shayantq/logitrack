@@ -48,6 +48,7 @@ export function SuggestionList({ data, loading, weightKg, selected, onSelect, on
         const Tag = onSelect ? "button" : "div";
         return (
           <Tag key={c.vehicle_id} type={onSelect ? "button" : undefined} onClick={onSelect ? () => onSelect(c.vehicle_id) : undefined}
+            aria-pressed={onSelect ? isSelected : undefined}
             data-testid="suggestion" data-vehicle={c.vehicle_id}
             className={cn("block w-full rounded-2xl border p-3 text-start transition",
               isSelected ? "border-brand bg-brand-soft ring-2 ring-brand/30" : "border-border bg-surface", onSelect && "hover:border-border-strong")}>

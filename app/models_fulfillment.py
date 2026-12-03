@@ -254,10 +254,13 @@ class Package(TenantScoped, Base):
     __table_args__ = (
         CheckConstraint("weight_kg > 0 AND length_cm > 0 AND width_cm > 0 AND height_cm > 0", name="ck_packages_size"),
         UniqueConstraint("order_id", "sequence", name="uq_packages_order_sequence"),
+        UniqueConstraint("sscc", name="uq_packages_sscc"),
+        {"sqlite_autoincrement": True},
     )
 
     id = Column(Integer, primary_key=True, index=True)
     code = Column(String(20), nullable=False, unique=True, index=True)       # کد رهگیری سفارش + شماره بسته
+    sscc = Column(String(18), nullable=True)
     order_id = Column(Integer, ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
     sequence = Column(Integer, nullable=False)
     length_cm = Column(Float, nullable=False)

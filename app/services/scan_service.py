@@ -12,7 +12,7 @@ from app.models import (
     InboundReceipt, Location, Order, Package, PickList, Product, StockBalance, StockDocument, Stocktake, TransferOrder, User,
     Warehouse,
 )
-from app.services import location_service
+from app.services import gs1_service, location_service
 from app.services.exceptions import ConflictError, NotFoundError
 
 
@@ -23,13 +23,36 @@ def _clean(raw: str) -> str:
     return value
 
 
+def _package(db: Session, match, warehouse_id: int | None) -> dict | None:
+    query = db.query(Package, Order.tracking_code).join(Order, Order.id == Package.order_id).filter(match)
+    if warehouse_id is not None:
+        query = query.filter(Order.warehouse_id == warehouse_id)
+    hit = query.first()
+    if hit is None:
+        return None
+    package, tracking_code = hit
+    return {
+        "kind": "package", "id": package.id, "code": package.code, "title": f"بسته {package.code}",
+        "subtitle": f"سفارش {tracking_code}", "path": f"/app/shipping?order={package.order_id}&package={package.id}",
+        "sscc": package.sscc, "sscc_test": gs1_service.is_test_sscc(package.sscc),
+    }
+
+
 def resolve(db: Session, user: User, raw: str) -> dict:
     location_service.ensure_staff(user)
     value = _clean(raw)
     if not value:
         raise ConflictError("کد اسکن‌شده خالی است.")
     upper = value.upper()
-    manager_wh = user.warehouse_id if getattr(user.role, "value", user.role) == "warehouse_manager" else None
+    manager_wh = location_service.scope_warehouse(user, None)
+
+    sscc, explicit = gs1_service.parse_scan(value)
+    if sscc:
+        hit = _package(db, Package.sscc == sscc, manager_wh)
+        if hit is not None:
+            return hit
+        if explicit:
+            raise NotFoundError("بسته‌ای با این شناسهٔ SSCC در انبار شما یافت نشد.")
 
     product = db.query(Product).filter((func.upper(Product.barcode) == upper) | (func.upper(Product.sku) == upper)).first()
     if product is not None:
@@ -45,11 +68,9 @@ def resolve(db: Session, user: User, raw: str) -> dict:
         return {"kind": "location", "id": location.id, "code": location.code, "title": f"محل {location.code}",
                 "subtitle": warehouse.name if warehouse else None,
                 "path": f"/app/locations?warehouse={location.warehouse_id}&location={location.id}"}
-    package = db.query(Package).filter(func.upper(Package.code) == upper).first()
+    package = _package(db, func.upper(Package.code) == upper, manager_wh)
     if package is not None:
-        order = db.get(Order, package.order_id)
-        return {"kind": "package", "id": package.id, "code": package.code, "title": f"بسته {package.code}",
-                "subtitle": f"سفارش {order.tracking_code}" if order else None, "path": "/app/shipping"}
+        return package
     order = db.query(Order).filter(func.upper(Order.tracking_code) == upper).first()
     if order is not None:
         return {"kind": "order", "id": order.id, "code": order.tracking_code, "title": f"سفارش {order.tracking_code}",

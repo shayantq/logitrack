@@ -1,12 +1,13 @@
 import { lazy, Suspense, useLayoutEffect, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider, homePathFor, isApprovedDriver, useAuth } from "./auth/AuthContext";
-import { AppShell } from "./components/AppShell";
 import type { Role } from "./lib/labels";
 import { Spinner } from "./ui/primitives";
 import { PageSkeleton } from "./ui/PageSkeleton";
+import { PageMetadata } from "./PageMetadata";
 
 // هر صفحه جدا بارگذاری می‌شود — بازدیدکننده صفحه اصلی کد پنل‌ها را دانلود نمی‌کند و برعکس
+const AppShell = lazy(() => import("./components/AppShell").then(module => ({ default: module.AppShell })));
 const LandingPage = lazy(() => import("./pages/public/LandingPage"));
 const RequestPage = lazy(() => import("./pages/public/RequestPage"));
 const JoinPage = lazy(() => import("./pages/public/JoinPage"));
@@ -41,6 +42,7 @@ const QualityPage = lazy(() => import("./pages/warehouse/QualityPage"));
 const PutawayPage = lazy(() => import("./pages/warehouse/PutawayPage"));
 const PickingPage = lazy(() => import("./pages/warehouse/PickingPage"));
 const ShippingPage = lazy(() => import("./pages/warehouse/ShippingPage"));
+const EpcisPage = lazy(() => import("./pages/warehouse/EpcisPage"));
 const TransfersPage = lazy(() => import("./pages/warehouse/TransfersPage"));
 const BackordersPage = lazy(() => import("./pages/warehouse/BackordersPage"));
 const ExceptionsPage = lazy(() => import("./pages/ExceptionsPage"));
@@ -153,10 +155,11 @@ const guard = (roles: Role[], page: ReactNode) => <RequireRole roles={roles}>{pa
 export function App() {
   return (
     <AuthProvider>
+      <PageMetadata />
       <ScrollManager />
       <Suspense fallback={<PageLoader />}>
         <Routes>
-          <Route path="/" element={fade(<LandingPage />)} />
+          <Route path="/" element={<LandingPage />} />
           <Route path="/request" element={fade(<RequestPage />)} />
           <Route path="/join/:code" element={fade(<JoinPage />)} />
           <Route path="/rate/:code" element={fade(<RatePage />)} />
@@ -198,6 +201,7 @@ export function App() {
             <Route path="comparison" element={guard(["org_admin"], <ComparisonPage />)} />
             <Route path="capacity" element={guard([...ORG_STAFF, "fleet_manager"], <CapacityPage />)} />
             <Route path="shipping" element={guard(ORG_STAFF, <ShippingPage />)} />
+            <Route path="shipping/epcis" element={guard(ORG_STAFF, <EpcisPage />)} />
             <Route path="transfers" element={guard(ORG_STAFF, <TransfersPage />)} />
             <Route path="backorders" element={guard(ORG_STAFF, <BackordersPage />)} />
             <Route path="exceptions" element={guard([...ORG_STAFF, "fleet_manager"], <ExceptionsPage />)} />

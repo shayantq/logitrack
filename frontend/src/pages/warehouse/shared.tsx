@@ -3,12 +3,13 @@
  * انتخاب انبار (مدیر انبار همیشه انبار خودش)، فهرست محل‌ها، نشان وضعیت کیفی و پنجره بازرسی کیفی.
  */
 import { useState, type FormEvent, type KeyboardEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { api, errorMessage, isServerError, newIdempotencyKey, unwrap } from "@/api/client";
 import { useMe } from "@/auth/AuthContext";
 import { useToast } from "@/components/Toast";
 import { useWarehouses } from "@/hooks/data";
+import { useInvalidateOperations } from "@/hooks/useInvalidateOperations";
 import { LOCATION_TYPES, STOCK_STATUS, type StockStatus } from "@/lib/labels";
 import { faNumber } from "@/lib/format";
 import { Modal } from "@/ui/overlays";
@@ -26,15 +27,7 @@ export function LocationTypeBadge({ type }: { type: string }) {
   return <Badge tone={t?.tone ?? "muted"}>{t?.label ?? type}</Badge>;
 }
 
-/** همه کلیدهای کش موجودی که پس از هر عملیات انبار تازه می‌شوند */
-export function useInvalidateOperations() {
-  const queryClient = useQueryClient();
-  return () => ["products", "movements", "documents", "stock-buckets", "locations", "location", "receipts", "receipt",
-    "putaway-tasks", "inspections", "positions", "balances", "stock-card", "warehouses", "pick-lists", "pick-list",
-    "pick-candidates", "packing-queue", "shipments", "transfer-orders", "transfer-order", "backorders",
-    "replenishment-rules", "abc", "dispositions", "orders"]
-    .forEach(key => queryClient.invalidateQueries({ queryKey: [key] }));
-}
+export { useInvalidateOperations };
 
 /** انبار جاری صفحه: ادمین انتخاب می‌کند (پیش‌فرض اولین انبار کالادار)، مدیر انبار همیشه انبار خودش */
 export function useWarehouseChoice(initial?: string | null, defaultFirst = true) {

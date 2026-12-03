@@ -107,7 +107,10 @@ class DomainEvent(TenantScoped, Base):
     افزایشی (after_id) دنبالش می‌کنند. شناسه انجام‌دهنده عمداً کلید خارجی نیست تا حذف کاربر سابقه را عوض نکند.
     """
     __tablename__ = "domain_events"
-    __table_args__ = (Index("ix_domain_events_aggregate", "aggregate_type", "aggregate_id"),)
+    __table_args__ = (
+        Index("ix_domain_events_aggregate", "aggregate_type", "aggregate_id"),
+        UniqueConstraint("organization_id", "idempotency_key", name="uq_domain_events_idempotency"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     occurred_at = Column(DateTime, nullable=False, default=_now, index=True)
@@ -116,6 +119,8 @@ class DomainEvent(TenantScoped, Base):
     aggregate_id = Column(Integer, nullable=False)
     actor_id = Column(Integer, nullable=True)
     actor_name = Column(String(150), nullable=True)
+    idempotency_key = Column(String(64), nullable=True)
+    request_hash = Column(String(64), nullable=True)
     payload = Column(JSON, nullable=False, default=dict)
 
 

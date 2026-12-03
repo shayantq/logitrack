@@ -42,7 +42,7 @@ export default function SupportPage() {
   return (
     <div className="min-h-svh bg-bg text-text">
       <PublicHeader />
-      <main className="mx-auto max-w-3xl px-4 pb-24 pt-28 sm:px-6">
+      <main id="public-main" tabIndex={-1} className="mx-auto max-w-3xl px-4 pb-24 pt-28 sm:px-6">
         {query.isLoading ? <div className="grid place-items-center py-24"><Spinner className="size-7" /></div>
           : query.error || !t ? (
             <div className="card p-10 text-center" data-testid="support-error">

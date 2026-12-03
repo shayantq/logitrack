@@ -11,7 +11,7 @@ from app.schemas.user import (
     ActivityItem, AuditLogPage, MeResponse, PasswordResetResponse, TokenResponse, TourStateIn, UpdateUserRequest,
     UserDetailResponse, UserResponse, UserUpdateRequest,
 )
-from app.services import audit_service, permission_service, session_service, user_service, platform_service
+from app.services import audit_service, gs1_service, permission_service, session_service, user_service, platform_service
 from app.services.exceptions import DomainError
 
 router = APIRouter(
@@ -36,9 +36,17 @@ def get_current_user_info(db: db_dependency, user: current_user_dependency):
     if data.organization is not None:
         data.organization.suspended = user.organization.suspended_at is not None
     data.is_demo = bool(db.info.get("demo"))
+    if not data.is_demo:
+        data.gs1_sample_notice = gs1_service.pending_sample_notice(user)
     data.mfa_enabled = user.totp_enabled_at is not None
     data.mfa_setup_required = user_service.mfa_required(user) and not data.mfa_enabled
     return data
+
+
+@router.post('/me/gs1-sample/acknowledge', status_code=status.HTTP_204_NO_CONTENT,
+             summary="تأیید مشاهدهٔ کد آزمایشی GS1 سازمان")
+def acknowledge_gs1_sample(db: db_dependency, user: user_dependency):
+    _call(gs1_service.acknowledge_sample_notice, db, user)
 
 
 @router.put('/me/tours/{tour_id}', response_model=dict[str, str], summary="🧭 ثبت دیده/رد شدن یک راهنمای تعاملی (دیگر خودکار باز نمی‌شود)")

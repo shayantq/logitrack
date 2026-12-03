@@ -7,7 +7,7 @@ import { MARKETING_PAGES, type MarketingKey } from "./content/marketing";
 export default function MarketingPage({ page }: { page: MarketingKey }) {
   const content = MARKETING_PAGES[page];
   return (
-    <InfoLayout title={content.title} eyebrow={content.eyebrow} heading={content.heading} lead={content.lead} testId={`marketing-${page}`}>
+    <InfoLayout eyebrow={content.eyebrow} heading={content.heading} lead={content.lead} testId={`marketing-${page}`}>
       {content.sections.map(section => (
         <section key={section.title} className="border-b border-border py-14">
           <div className="mx-auto max-w-7xl px-4 sm:px-6">

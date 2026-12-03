@@ -70,8 +70,8 @@ export function OrderSearch({ filters, onChange }: { filters: OrderFilters; onCh
 
   return (
     <div className="border-b border-border" data-testid="order-search">
-      <form className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-[1fr_180px_170px_auto_auto_auto]" onSubmit={(e: FormEvent) => { e.preventDefault(); apply(); }}>
-        <div className="relative">
+      <form className="grid grid-cols-2 gap-3 p-3 md:p-4 xl:grid-cols-[1fr_180px_170px_auto_auto_auto]" onSubmit={(e: FormEvent) => { e.preventDefault(); apply(); }}>
+        <div className="relative col-span-2 md:col-span-1">
           <Search className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted" />
           <Input className="pr-10" aria-label="جستجوی سفارش‌ها" placeholder="جستجو در کد، مشتری، کالا، راننده، پلاک، شهر…" value={draft.q ?? ""} onChange={e => set("q", e.target.value)} data-testid="search-q" />
         </div>
@@ -85,7 +85,7 @@ export function OrderSearch({ filters, onChange }: { filters: OrderFilters; onCh
         <Button type="button" variant="ghost" aria-expanded={open} aria-controls={open ? "order-advanced-filters" : undefined} icon={<SlidersHorizontal className="size-4" />} onClick={() => setOpen(o => !o)} data-testid="search-advanced-toggle">
           پیشرفته<ChevronDown className={cn("size-4 transition", open && "rotate-180")} /></Button>
         <Button variant="secondary" type="submit" icon={<Search className="size-4" />} data-testid="search-submit">اعمال فیلترها</Button>
-        <SavedViews page="orders" filters={filters} onApply={f => { setDraft(f as OrderFilters); onChange(f as OrderFilters); }} />
+        <div className="col-span-2 md:col-span-1"><SavedViews page="orders" filters={filters} onApply={f => { setDraft(f as OrderFilters); onChange(f as OrderFilters); }} /></div>
       </form>
       {pending && <p role="status" className="px-4 pb-3 text-xs text-muted" data-testid="filters-pending">تغییرات فیلتر هنوز اعمال نشده؛ «اعمال فیلترها» را بزنید.</p>}
 

@@ -9,32 +9,38 @@ import { cn } from "./primitives";
 
 const MODAL_SIZES = { sm: "max-w-md", md: "max-w-xl", lg: "max-w-3xl", xl: "max-w-5xl" };
 
-export function Modal({ open, onClose, title, description, children, footer, size = "md", testId }: {
-  open: boolean; onClose: () => void; title: ReactNode; description?: ReactNode; children: ReactNode;
-  footer?: ReactNode; size?: keyof typeof MODAL_SIZES; testId?: string;
+export function Modal({ open, onClose, title, description, children, footer, size = "md", testId, mobileFullscreen = false, closeDisabled = false }: {
+  open: boolean; onClose?: () => void; title: ReactNode; description?: ReactNode; children: ReactNode;
+  footer?: ReactNode; size?: keyof typeof MODAL_SIZES; testId?: string; mobileFullscreen?: boolean; closeDisabled?: boolean;
 }) {
   const returnFocus = useRef<HTMLElement | null>(null);
+  const preventDismiss = onClose ? undefined : (event: Event) => event.preventDefault();
   return (
-    <Dialog.Root open={open} onOpenChange={o => !o && onClose()}>
+    <Dialog.Root open={open} onOpenChange={o => !o && onClose?.()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] data-[state=open]:animate-[rise_.2s_ease-out]" />
         <Dialog.Content data-testid={testId} dir="rtl"
+          onEscapeKeyDown={preventDismiss} onInteractOutside={preventDismiss}
           onOpenAutoFocus={() => { returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
           onCloseAutoFocus={event => { if (returnFocus.current?.isConnected) { event.preventDefault(); returnFocus.current.focus({ preventScroll: true }); } }}
           className={cn("fixed inset-x-3 top-[4dvh] z-50 mx-auto flex max-h-[92dvh] flex-col rounded-2xl border border-border bg-surface shadow-float",
-            "data-[state=open]:animate-[rise_.25s_cubic-bezier(.2,.7,.2,1)]", MODAL_SIZES[size])}>
-          <div className="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
+            "data-[state=open]:animate-[rise_.25s_cubic-bezier(.2,.7,.2,1)]", MODAL_SIZES[size],
+            mobileFullscreen && "max-md:inset-x-0 max-md:top-0 max-md:h-dvh max-md:max-h-none max-md:max-w-none max-md:rounded-none max-md:border-0 max-md:pt-[env(safe-area-inset-top)]")}>
+          <div className={cn("flex items-start justify-between gap-4 border-b border-border px-6 py-4",
+            mobileFullscreen && "max-md:shrink-0 max-md:px-4 max-md:py-3")}>
             <div>
               <Dialog.Title className="text-lg font-bold">{title}</Dialog.Title>
               {description ? <Dialog.Description className="mt-0.5 text-sm text-muted">{description}</Dialog.Description>
                 : <Dialog.Description className="sr-only">{typeof title === "string" ? title : "پنجره"}</Dialog.Description>}
             </div>
-            <Dialog.Close className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-surface-2 hover:text-text" aria-label="بستن">
+            {onClose && <Dialog.Close disabled={closeDisabled} className={cn("grid size-8 place-items-center rounded-lg text-muted transition hover:bg-surface-2 hover:text-text disabled:opacity-50",
+              mobileFullscreen && "max-md:size-11 max-md:shrink-0")} aria-label="بستن">
               <X className="size-4" />
-            </Dialog.Close>
+            </Dialog.Close>}
           </div>
-          <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
-          {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-6 py-4">{footer}</div>}
+          <div className={cn("flex-1 overflow-y-auto px-6 py-5", mobileFullscreen && "max-md:min-h-0 max-md:overscroll-contain max-md:px-4")}>{children}</div>
+          {footer && <div className={cn("flex flex-wrap items-center justify-end gap-2 border-t border-border px-6 py-4",
+            mobileFullscreen && "max-md:shrink-0 max-md:justify-between max-md:px-4 max-md:pt-3 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]")}>{footer}</div>}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

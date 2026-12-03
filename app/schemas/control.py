@@ -193,6 +193,7 @@ class KpiDashboard(BaseModel):
 # ---------------------------------------------------------------- برچسب و اسکن
 class LabelPrintIn(BaseModel):
     label_type: Literal["product", "location", "package"]
+    label_format: Literal["legacy", "gs1"] = "legacy"
     ids: list[int] = Field(min_length=1, max_length=500)
     copies: int = Field(1, ge=1, le=50)
     reason: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]] = None
@@ -201,6 +202,7 @@ class LabelPrintIn(BaseModel):
 class LabelPrintOut(BaseModel):
     id: int
     label_type: str
+    label_format: Literal["legacy", "gs1"] = "legacy"
     target_id: int
     target_code: str
     copies: int
@@ -210,12 +212,37 @@ class LabelPrintOut(BaseModel):
     printed_by: Optional[str] = None
 
 
+class Gs1SettingsIn(BaseModel):
+    company_prefix: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=4, max_length=12)]] = None
+
+
+class Gs1SettingsOut(BaseModel):
+    company_prefix: str | None
+    sample_prefix: str
+    test_mode: bool
+    prefix_locked: bool
+
+
+class LabelPackageOut(BaseModel):
+    id: int
+    code: str
+    sequence: int
+    order_id: int
+    tracking_code: str
+    destination_city: str | None = None
+    sscc: str | None = None
+    sscc_test: bool = False
+    gs1_printed: bool = False
+
+
 class ScanResult(BaseModel):
     kind: str
     id: int
     code: str
     title: str
     subtitle: Optional[str] = None
+    sscc: str | None = None
+    sscc_test: bool = False
     path: str
 
 

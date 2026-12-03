@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { CalendarClock, Clock, Lock, MapPin, MapPinned, Package, Phone, Truck } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { CalendarClock, ChevronDown, Clock, Lock, MapPin, MapPinned, Package, Phone, Truck } from "lucide-react";
 import { api, errorMessage, unwrap, type Schemas } from "@/api/client";
 import { ActionCenter } from "@/components/ActionCenter";
 import { OrderRouteCard } from "@/components/map/RouteCard";
@@ -13,6 +13,8 @@ import { EMPLOYMENT, WEEK, hhmm, isoDate, pyWeekday } from "@/lib/schedule";
 import { Badge, Button, Card, CardHeader, EmptyState, ErrorState, PageHeader, Skeleton, cn } from "@/ui/primitives";
 import { useDeepLink } from "@/hooks/useDeepLink";
 import { DeliveryOutcomeModal, type Outcome } from "./driver/DeliveryOutcomeModal";
+import { DeliveryQueuePanel } from "./driver/DeliveryQueuePanel";
+import { useDeliveryOutbox } from "./driver/DeliveryOutboxProvider";
 import { confirmDialog, promptDialog } from "@/ui/dialogs";
 
 /** مراحل سفر از دید راننده */
@@ -48,6 +50,7 @@ const deliveryDay = (o: Schemas["OrderResponse"]) => isoDate(new Date(/[zZ]|[+-]
 function OrderCard({ order, locked = false, flash = false }: { order: Schemas["OrderResponse"]; locked?: boolean; flash?: boolean }) {
   const toast = useToast();
   const queryClient = useQueryClient();
+  const queued = useDeliveryOutbox().entries.some(entry => entry.orderId === order.id);
   const change = useMutation({
     mutationFn: ({ status, note }: { status: OrderStatus; note: string | null }) =>
       unwrap(api.PUT("/orders/{order_id}/status", { params: { path: { order_id: order.id } }, body: { order_status: status, note } })),
@@ -55,9 +58,9 @@ function OrderCard({ order, locked = false, flash = false }: { order: Schemas["O
     onError: e => toast.error(errorMessage(e)),
   });
   // سفارش روزهای آینده تا روز تحویل قفل است (سرور هم همین را اجبار می‌کند)
-  const steps = locked ? [] : NEXT_STEPS[order.status as OrderStatus] ?? [];
-  const canFail = !locked && ["assigned", "picking_up", "picked_up", "in_transit"].includes(order.status);
-  const canDeliver = !locked && order.status === "in_transit";
+  const steps = locked || queued ? [] : NEXT_STEPS[order.status as OrderStatus] ?? [];
+  const canFail = !locked && !queued && ["assigned", "picking_up", "picked_up", "in_transit"].includes(order.status);
+  const canDeliver = !locked && !queued && order.status === "in_transit";
   const waitingAnswer = order.assignment_state === "pending";
   const mission = useMutation({
     mutationFn: (body: { accept: boolean; reason: string | null }) => unwrap(api.POST("/orders/{order_id}/mission", { params: { path: { order_id: order.id } }, body })),
@@ -78,12 +81,6 @@ function OrderCard({ order, locked = false, flash = false }: { order: Schemas["O
   });
   const [showRoute, setShowRoute] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const outcomeSaved = () => {
-    setOutcome(null);
-    queryClient.invalidateQueries({ queryKey: ["orders"] });
-    queryClient.invalidateQueries({ queryKey: ["vehicles"] });
-    queryClient.invalidateQueries({ queryKey: ["action-center"] });
-  };
 
   return (
     <Card className={cn("overflow-hidden", flash && "focus-flash")} data-testid="driver-order" data-focus={`order-${order.id}`}>
@@ -104,6 +101,25 @@ function OrderCard({ order, locked = false, flash = false }: { order: Schemas["O
           <div className="flex gap-2 text-text-2"><Package className="mt-0.5 size-4 shrink-0 text-muted" />{order.items.map(i => `${i.product_name} ×${i.quantity}`).join("، ")} — {faNumber(order.total_weight_kg)} کیلوگرم</div>
         </div>
       </div>
+      {waitingAnswer && !queued && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-border bg-warning-soft/40 p-4" data-testid="mission-answer">
+          <span className="w-full text-sm font-medium">این مأموریت منتظر پاسخ شماست{order.assignment_deadline && ` — تا ${faShortDateTime(order.assignment_deadline)}`}</span>
+          <Button className="flex-1" loading={mission.isPending} onClick={() => mission.mutate({ accept: true, reason: null })} data-testid="mission-accept">قبول می‌کنم</Button>
+          <Button variant="outline-danger" onClick={() => {
+            promptDialog({ title: "رد مأموریت", label: "دلیل", required: true, multiline: true, confirmLabel: "رد مأموریت", danger: true })
+              .then(reason => { if (reason?.trim()) mission.mutate({ accept: false, reason: reason.trim() }); });
+          }} data-testid="mission-reject">رد می‌کنم</Button>
+        </div>
+      )}
+      {(steps.length > 0 || canFail || canDeliver) && !waitingAnswer && (
+        <div className="flex flex-wrap gap-2 border-t border-border bg-surface-2 p-4">
+          {steps.map(([status, label, variant]) => (
+            <Button key={status} variant={variant} className="flex-1" loading={change.isPending} onClick={() => change.mutate({ status, note: null })}>{label}</Button>
+          ))}
+          {canDeliver && <Button className="flex-1" onClick={() => setOutcome("delivered")} data-testid="driver-deliver">تحویل داده شد</Button>}
+          {canFail && <Button variant="outline-danger" onClick={() => setOutcome("failed")} data-testid="driver-fail">ناموفق</Button>}
+        </div>
+      )}
       {order.status === "in_transit" ? (
         <div className="border-t border-border p-5" data-testid="driver-route">
           <div className="mb-3 text-sm font-bold">مسیر و گزارش موقعیت</div>
@@ -123,16 +139,6 @@ function OrderCard({ order, locked = false, flash = false }: { order: Schemas["O
           <Lock className="size-4 shrink-0" />این سفارش برای {faDate(order.delivery_window_start)} است؛ از همان روز می‌توانید بارگیری و تحویل را ثبت کنید.
         </div>
       )}
-      {waitingAnswer && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border bg-warning-soft/40 p-4" data-testid="mission-answer">
-          <span className="w-full text-sm font-medium">این مأموریت منتظر پاسخ شماست{order.assignment_deadline && ` — تا ${faShortDateTime(order.assignment_deadline)}`}</span>
-          <Button className="flex-1" loading={mission.isPending} onClick={() => mission.mutate({ accept: true, reason: null })} data-testid="mission-accept">قبول می‌کنم</Button>
-          <Button variant="outline-danger" onClick={() => {
-            promptDialog({ title: "رد مأموریت", label: "دلیل", required: true, multiline: true, confirmLabel: "رد مأموریت", danger: true })
-              .then(reason => { if (reason?.trim()) mission.mutate({ accept: false, reason: reason.trim() }); });
-          }} data-testid="mission-reject">رد می‌کنم</Button>
-        </div>
-      )}
       {!locked && canFail && !waitingAnswer && (
         <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-3 text-sm" data-testid="contact-actions">
           <span className="text-muted">تماس با گیرنده:</span>
@@ -145,17 +151,23 @@ function OrderCard({ order, locked = false, flash = false }: { order: Schemas["O
           }}>گزارش مشکل</Button>
         </div>
       )}
-      {(steps.length > 0 || canFail || canDeliver) && !waitingAnswer && (
-        <div className="flex flex-wrap gap-2 border-t border-border bg-surface-2 p-4">
-          {steps.map(([status, label, variant]) => (
-            <Button key={status} variant={variant} className="flex-1" loading={change.isPending} onClick={() => change.mutate({ status, note: null })}>{label}</Button>
-          ))}
-          {canDeliver && <Button className="flex-1" onClick={() => setOutcome("delivered")} data-testid="driver-deliver">تحویل داده شد</Button>}
-          {canFail && <Button variant="outline-danger" onClick={() => setOutcome("failed")} data-testid="driver-fail">ناموفق</Button>}
-        </div>
-      )}
-      <DeliveryOutcomeModal order={order} outcome={outcome} onClose={() => setOutcome(null)} onSaved={outcomeSaved} />
+      {outcome && <DeliveryOutcomeModal order={order} outcome={outcome} onClose={() => setOutcome(null)} />}
     </Card>
+  );
+}
+
+function DriverDetails({ title, icon, badge, testId, children }: {
+  title: string; icon: ReactNode; badge?: ReactNode; testId: string; children: ReactNode;
+}) {
+  return (
+    <details className="group card mb-3" data-testid={testId}>
+      <summary className="flex min-h-12 cursor-pointer flex-wrap items-center gap-2 rounded-xl px-4 py-2 hover:bg-surface-2">
+        <span className="me-auto flex items-center gap-2 font-semibold">{icon}{title}</span>
+        {badge}
+        <ChevronDown aria-hidden className="size-4 shrink-0 text-muted transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="border-t border-border p-5">{children}</div>
+    </details>
   );
 }
 
@@ -174,7 +186,11 @@ export default function DriverPage() {
 
   const active = (orders.data ?? []).filter(o => ACTIVE_ORDER_STATUSES.includes(o.status as OrderStatus));
   const todayIso = isoDate(new Date());
-  const actionable = active.filter(o => deliveryDay(o) <= todayIso);
+  const actionable = active.filter(o => deliveryDay(o) <= todayIso).sort((a, b) =>
+    Number(b.status === "in_transit") - Number(a.status === "in_transit")
+    || Number(b.priority) - Number(a.priority)
+    || a.delivery_window_end.localeCompare(b.delivery_window_end)
+    || a.id - b.id);
   const upcoming = active.filter(o => deliveryDay(o) > todayIso).sort((a, b) => a.delivery_window_start.localeCompare(b.delivery_window_start));
   const finished = (orders.data ?? []).filter(o => !ACTIVE_ORDER_STATUSES.includes(o.status as OrderStatus)).slice(0, 8);
   // از کارت «نیازمند اقدام»: همان سفارش برجسته می‌شود
@@ -182,43 +198,52 @@ export default function DriverPage() {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <PageHeader eyebrow="راننده" title="خودرو و سفارش‌های من" subtitle="وضعیت هر سفارش را مرحله‌به‌مرحله ثبت کنید — هر ۱۵ ثانیه به‌روز می‌شود." />
-      <ActionCenter compact />
-      <Card className="mb-6" data-testid="driver-vehicle">
-        <CardHeader title={<span className="flex items-center gap-2"><Truck className="size-5 text-brand" />خودروی من</span>}
-          actions={vehicle && <VehicleStatusBadge status={vehicle.status} />} />
-        <div className="p-5">
-          {vehicles.isLoading ? <Skeleton className="h-24" /> : vehicles.error ? <ErrorState error={vehicles.error} onRetry={vehicles.refetch} /> : !vehicle ? (
-            <p className="text-sm text-muted">هیچ خودرویی به شما اختصاص داده نشده — با ادمین سازمان هماهنگ کنید.</p>
-          ) : (
-            <>
-              <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                {[["خودرو", vehicle.model ?? "—"], ["پلاک", vehicle.license_plate], ["نوع", VEHICLE_TYPES[vehicle.type ?? ""] ?? vehicle.type], ["ظرفیت", `${faNumber(vehicle.capacity_kg)} کیلوگرم`]].map(([k, v]) => (
-                  <div key={k}><dt className="text-xs text-muted">{k}</dt><dd className="mt-0.5 font-semibold">{v}</dd></div>
-                ))}
-              </dl>
-              <div className="mt-4 text-xs text-muted">تغییر وضعیت خودرو</div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {DRIVER_VEHICLE_STATUSES.map(s => (
-                  <Button key={s} size="sm" variant={vehicle.status === s ? "primary" : "secondary"} disabled={setVehicleStatus.isPending || vehicle.status === s}
-                    onClick={() => setVehicleStatus.mutate(s)}>{VEHICLE_STATUS[s]}</Button>
-                ))}
+      <PageHeader eyebrow="راننده" title="سفارش‌های من" subtitle="مقصد، زمان تحویل و اقدام بعدی هر سفارش" />
+      <DeliveryQueuePanel />
+      <section className="mb-6 space-y-4" aria-label="سفارش‌های امروز">
+        {orders.isLoading ? <Skeleton className="h-48 rounded-2xl" /> : orders.error ? <ErrorState error={orders.error} onRetry={orders.refetch} /> : (
+          <>
+            {actionable.length === 0 && <Card><EmptyState icon={<Package className="size-5" />} title="برای امروز سفارش فعالی ندارید" text="سفارش‌های جدید به‌محض تخصیص اینجا ظاهر می‌شوند." /></Card>}
+            {actionable.map((order, index) => (
+              <div key={order.id} data-testid={index === 0 ? "driver-next-order" : undefined}>
+                {index === 0 && <h2 className="mb-2 font-bold">سفارش بعدی</h2>}
+                {index === 1 && <h2 className="mb-2 font-bold">سایر سفارش‌های امروز <span className="text-muted">({faNumber(actionable.length - 1)})</span></h2>}
+                <OrderCard order={order} flash={flash === order.id} />
               </div>
-            </>
-          )}
-        </div>
-      </Card>
-
+            ))}
+          </>
+        )}
+      </section>
+      <ActionCenter compact />
       <IncomingHandovers />
       <MyExceptions />
 
+      <DriverDetails title="خودروی من" icon={<Truck aria-hidden className="size-5 text-brand" />}
+        badge={vehicle && <VehicleStatusBadge status={vehicle.status} />} testId="driver-vehicle">
+        {vehicles.isLoading ? <Skeleton className="h-24" /> : vehicles.error ? <ErrorState error={vehicles.error} onRetry={vehicles.refetch} /> : !vehicle ? (
+          <p className="text-sm text-muted">هیچ خودرویی به شما اختصاص داده نشده — با ادمین سازمان هماهنگ کنید.</p>
+        ) : (
+          <>
+            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+              {[["خودرو", vehicle.model ?? "—"], ["پلاک", vehicle.license_plate], ["نوع", VEHICLE_TYPES[vehicle.type ?? ""] ?? vehicle.type], ["ظرفیت", `${faNumber(vehicle.capacity_kg)} کیلوگرم`]].map(([k, v]) => (
+                <div key={k}><dt className="text-xs text-muted">{k}</dt><dd className="mt-0.5 font-semibold">{v}</dd></div>
+              ))}
+            </dl>
+            <div className="mt-4 text-xs text-muted">تغییر وضعیت خودرو</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {DRIVER_VEHICLE_STATUSES.map(s => (
+                <Button key={s} size="sm" variant={vehicle.status === s ? "primary" : "secondary"} disabled={setVehicleStatus.isPending || vehicle.status === s}
+                  onClick={() => setVehicleStatus.mutate(s)}>{VEHICLE_STATUS[s]}</Button>
+              ))}
+            </div>
+          </>
+        )}
+      </DriverDetails>
+
       <MySchedule />
 
-      <h2 className="mb-3 font-bold">سفارش‌های امروز <span className="text-muted">({faNumber(actionable.length)})</span></h2>
-      {orders.isLoading ? <Skeleton className="h-48 rounded-2xl" /> : orders.error ? <ErrorState error={orders.error} onRetry={orders.refetch} /> : (
-        <div className="space-y-4">
-          {actionable.length === 0 && <Card><EmptyState icon={<Package className="size-5" />} title="برای امروز سفارش فعالی ندارید" text="سفارش‌های جدید به‌محض تخصیص اینجا ظاهر می‌شوند." /></Card>}
-          {actionable.map(o => <OrderCard key={o.id} order={o} flash={flash === o.id} />)}
+      {!orders.isLoading && !orders.error && (
+        <div className="mt-4 space-y-4">
           {upcoming.length > 0 && (
             <div className="space-y-4 pt-2" data-testid="upcoming-orders">
               <h2 className="font-bold">سفارش‌های روزهای آینده <span className="text-muted">({faNumber(upcoming.length)})</span></h2>
@@ -298,42 +323,39 @@ function MySchedule() {
   const saturday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((today - 5 + 7) % 7));
   const dateOf = (weekday: number) => isoDate(new Date(saturday.getFullYear(), saturday.getMonth(), saturday.getDate() + ((weekday - 5 + 7) % 7)));
   return (
-    <Card className="mb-6" data-testid="my-schedule">
-      <CardHeader title={<span className="flex items-center gap-2"><CalendarClock className="size-5 text-brand" />برنامه کاری من</span>}
-        actions={<div className="flex gap-1.5"><Badge tone="brand">{EMPLOYMENT[data.employment_type]}</Badge>{data.intercity && <Badge tone="info">بین‌شهری</Badge>}</div>} />
-      <div className="p-5">
-        {data.shifts.length === 0 ? <p className="text-sm text-muted">برنامه کاری برای شما ثبت نشده است؛ با ادمین سازمان هماهنگ کنید.</p> : (
-          <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {WEEK.map(w => {
-              const shifts = data.shifts.filter(s => s.weekday === w.weekday);
-              return (
-                <li key={w.weekday}>
-                  <Link to={`/app/driver/agenda?day=${dateOf(w.weekday)}`} data-testid="schedule-day-link"
-                    className={cn("block rounded-xl border px-3 py-2 transition hover:border-brand", w.weekday === today ? "border-brand bg-brand-soft" : "border-border",
-                      !shifts.length && "opacity-60")}>
-                    <div className="text-xs font-semibold">{w.name}{w.weekday === today && " (امروز)"}</div>
-                    <div className="mt-0.5 font-mono text-sm ltr text-right">{shifts.length ? shifts.map(s => `${hhmm(s.start_time)}–${hhmm(s.end_time)}`).join("، ") : "تعطیل"}</div>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          {data.max_daily_orders ? <p className="text-xs text-muted">سقف سفارش روزانه: {faNumber(data.max_daily_orders)}</p> : <span />}
-          <div className="flex gap-2">
-            <Link to="/app/driver/agenda" className="tap-target text-sm font-medium text-brand">برنامه و کارنامه ←</Link>
-            <Link to="/app/driver/requests?new=leave" className="tap-target text-sm font-medium text-brand" data-testid="quick-leave">درخواست مرخصی ←</Link>
-          </div>
+    <DriverDetails title="برنامه کاری من" icon={<CalendarClock aria-hidden className="size-5 text-brand" />} testId="my-schedule"
+      badge={<span className="flex gap-1.5"><Badge tone="brand">{EMPLOYMENT[data.employment_type]}</Badge>{data.intercity && <Badge tone="info">بین‌شهری</Badge>}</span>}>
+      {data.shifts.length === 0 ? <p className="text-sm text-muted">برنامه کاری برای شما ثبت نشده است؛ با ادمین سازمان هماهنگ کنید.</p> : (
+        <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {WEEK.map(w => {
+            const shifts = data.shifts.filter(s => s.weekday === w.weekday);
+            return (
+              <li key={w.weekday}>
+                <Link to={`/app/driver/agenda?day=${dateOf(w.weekday)}`} data-testid="schedule-day-link"
+                  className={cn("block rounded-xl border px-3 py-2 transition hover:border-brand", w.weekday === today ? "border-brand bg-brand-soft" : "border-border",
+                    !shifts.length && "opacity-60")}>
+                  <div className="text-xs font-semibold">{w.name}{w.weekday === today && " (امروز)"}</div>
+                  <div className="mt-0.5 font-mono text-sm ltr text-right">{shifts.length ? shifts.map(s => `${hhmm(s.start_time)}–${hhmm(s.end_time)}`).join("، ") : "تعطیل"}</div>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        {data.max_daily_orders ? <p className="text-xs text-muted">سقف سفارش روزانه: {faNumber(data.max_daily_orders)}</p> : <span />}
+        <div className="flex gap-2">
+          <Link to="/app/driver/agenda" className="tap-target text-sm font-medium text-brand">برنامه و کارنامه ←</Link>
+          <Link to="/app/driver/requests?new=leave" className="tap-target text-sm font-medium text-brand" data-testid="quick-leave">درخواست مرخصی ←</Link>
         </div>
-        {data.time_off.length > 0 && (
-          <div className="mt-4 space-y-1.5">
-            {data.time_off.map(t => (
-              <p key={t.id} className="rounded-xl bg-warning-soft px-3 py-2 text-sm text-warning">مرخصی: {faDate(t.starts_at)} تا {faDate(new Date(new Date(t.ends_at + "Z").getTime() - 1).toISOString())}{t.reason && ` — ${t.reason}`}</p>
-            ))}
-          </div>
-        )}
       </div>
-    </Card>
+      {data.time_off.length > 0 && (
+        <div className="mt-4 space-y-1.5">
+          {data.time_off.map(t => (
+            <p key={t.id} className="rounded-xl bg-warning-soft px-3 py-2 text-sm text-warning">مرخصی: {faDate(t.starts_at)} تا {faDate(new Date(new Date(t.ends_at + "Z").getTime() - 1).toISOString())}{t.reason && ` — ${t.reason}`}</p>
+          ))}
+        </div>
+      )}
+    </DriverDetails>
   );
 }

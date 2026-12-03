@@ -4,12 +4,15 @@ import { useQuery } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Building2, Compass, KeyRound, LogOut, MapPinned, Menu as MenuIcon, PanelRightClose, PanelRightOpen, ShieldCheck, UserRound, X } from "lucide-react";
 import { api, authFetch, unwrap } from "@/api/client";
-import { useAuth, useMe } from "@/auth/AuthContext";
+import { isApprovedDriver, useAuth, useMe } from "@/auth/AuthContext";
 import { TourProvider, useTour } from "@/components/tour/TourProvider";
 import { NotificationCenter } from "@/components/NotificationCenter";
+import { Gs1SampleNotice } from "@/components/Gs1SampleNotice";
 import { GlobalSearch } from "@/components/GlobalSearch";
-import { demoAllows, NavLinks, navItemsFor } from "@/components/navigation";
+import { demoAllows, NavLinks, navItemsFor, useClosedNavGroups } from "@/components/navigation";
 import { OfflineBanner } from "@/components/OfflineBanner";
+import { DeliveryOutboxProvider } from "@/pages/driver/DeliveryOutboxProvider";
+import { PickingOutboxProvider } from "@/pages/warehouse/PickingOutboxProvider";
 import { ScanButton } from "@/components/ScanDialog";
 import { ROLE_LABELS } from "@/lib/labels";
 import { Logo, LogoMark, ThemeToggle } from "@/ui/brand";
@@ -81,7 +84,19 @@ function useSwipeToClose(onClose: () => void) {
 }
 
 export function AppShell() {
-  return <TourProvider><Shell /></TourProvider>;
+  const me = useMe();
+  const shell = <TourProvider>
+    <Shell />
+    {me.gs1_sample_notice && <Gs1SampleNotice prefix={me.gs1_sample_notice} organization={me.organization?.name} />}
+  </TourProvider>;
+  const owner = `${me.organization_id}:${me.id}`;
+  if (me.role === "driver" && isApprovedDriver(me)) return <DeliveryOutboxProvider key={owner} owner={owner}>{shell}</DeliveryOutboxProvider>;
+  if (["org_admin", "warehouse_manager", "warehouse_operator"].includes(me.role)) {
+    // The demo database can assign the same organization and user IDs as the primary database.
+    const pickingOwner = me.is_demo ? `demo:${owner}` : owner;
+    return <PickingOutboxProvider key={pickingOwner} owner={pickingOwner}>{shell}</PickingOutboxProvider>;
+  }
+  return shell;
 }
 
 function PanelPage({ navigationKey }: { navigationKey: string }) {
@@ -107,6 +122,7 @@ function Shell() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const items = navItemsFor(me);
+  const navGroups = useClosedNavGroups();
   const logo = useOrgLogo(!!me.organization_id);
   const staff = me.role === "org_admin" || me.role === "warehouse_manager";
   const showNotifications = staff || me.role === "driver";
@@ -142,7 +158,7 @@ function Shell() {
             </div>
             {collapsed && <div className="ps-[17px]">{toggle}</div>}
           </div>
-          <div className="side-scroll flex-1 overflow-y-auto overscroll-contain px-[13px] py-2.5"><NavLinks items={items} collapsed={collapsed} /></div>
+          <div className="side-scroll flex-1 overflow-y-auto overscroll-contain px-[13px] py-2.5"><NavLinks items={items} collapsed={collapsed} {...navGroups} /></div>
           <SidebarIdentity collapsed={collapsed} />
         </div>
       </aside>
@@ -159,14 +175,14 @@ function Shell() {
               <Dialog.Close asChild><Button variant="ghost" size="icon" aria-label="بستن منو" data-testid="mobile-nav-close"><X className="size-5" /></Button></Dialog.Close>
             </div>
             <Dialog.Description className="sr-only">منوی اصلی — برای بستن به راست بکشید</Dialog.Description>
-            <div className="side-scroll flex-1 overflow-y-auto overscroll-contain p-2.5"><NavLinks items={items} collapsed={false} onNavigate={() => setMobileOpen(false)} /></div>
+            <div className="side-scroll flex-1 overflow-y-auto overscroll-contain p-2.5"><NavLinks items={items} collapsed={false} {...navGroups} onNavigate={() => setMobileOpen(false)} /></div>
             <SidebarIdentity />
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <OfflineBanner />
+        <OfflineBanner driver={me.role === "driver"} picking={["/app/picking", "/app/my-tasks"].includes(location.pathname)} />
         {me.is_demo && <Suspense fallback={null}><DemoChrome /></Suspense>}
         <header className="sticky top-0 z-40 flex h-16 items-center gap-3 border-b border-border bg-surface/80 px-4 backdrop-blur-xl md:px-6">
           <Button variant="ghost" size="icon" className="size-11 lg:hidden" onClick={() => setMobileOpen(true)} aria-label="منو" data-testid="mobile-nav-open"><MenuIcon className="size-5" /></Button>

@@ -1,5 +1,5 @@
 /** فرم عمومی «درخواست دسترسی» سه‌مرحله‌ای + پیگیری وضعیت با کد پیگیری */
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Building2, Check, ClipboardCheck, Copy, Search, Settings2, UserRound } from "lucide-react";
@@ -36,7 +36,7 @@ const STEPS = [
 const DRAFT_KEY = "request-draft";
 
 export default function RequestPage() {
-  const { hash, search } = useLocation();
+  const { search } = useLocation();
   const plan = planById(new URLSearchParams(search).get("plan"));
   // پلن سفارشی از ماشین‌حساب تعرفه‌ها
   const custom = customFromQuery(search);
@@ -54,14 +54,19 @@ export default function RequestPage() {
   });
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Schemas["OrganizationRequestSubmitted"] | null>(null);
-  const top = useRef<HTMLDivElement>(null);
+  const stepContent = useRef<HTMLDivElement>(null);
+  const previousStep = useRef(step);
 
   useEffect(() => { document.title = `درخواست دسترسی — ${BRAND.nameFa}`; }, []);
   useEffect(() => {
     if (!acceptingRequests) return;
     try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ ...form, company_fax: "" })); } catch { /* حالت خصوصی */ }
   }, [acceptingRequests, form]);
-  useEffect(() => { if (hash === "#status") document.getElementById("status")?.scrollIntoView(); }, [hash]);
+  useEffect(() => {
+    if (step === previousStep.current) return;
+    previousStep.current = step;
+    stepContent.current?.focus();
+  }, [step]);
 
   const set = (k: keyof FormState) => (e: { target: { value: string } }) => setForm(f => ({ ...f, [k]: e.target.value }));
   const pick = (k: keyof FormState, v: string) => setForm(f => ({ ...f, [k]: v }));
@@ -81,7 +86,7 @@ export default function RequestPage() {
       body.fleet_size = form.fleet_size === "" ? null : Number(normalizeDigits(form.fleet_size));
       return unwrap(api.POST("/organization-requests", { body: body as unknown as Body }));
     },
-    onSuccess: result => { setDone(result); try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* */ } top.current?.scrollIntoView(); },
+    onSuccess: result => { setDone(result); try { sessionStorage.removeItem(DRAFT_KEY); } catch { /* */ } },
     onError: e => setError(errorMessage(e)),
   });
 
@@ -95,14 +100,14 @@ export default function RequestPage() {
       if (form.requested_features.length === 0) return setError("حداقل یک بخش مورد نیاز را انتخاب کنید.");
     }
     if (step === 2 && form.referral_source === "other" && form.referral_detail.trim().length < 2) return setError("لطفاً بنویسید از کجا با ما آشنا شدید.");
-    if (step < 2) { setStep(step + 1); top.current?.scrollIntoView({ behavior: "smooth" }); }
+    if (step < 2) setStep(step + 1);
     else submit.mutate();
   }
 
   return (
     <div className="min-h-svh bg-bg text-text">
       <PublicHeader />
-      <main className="mx-auto max-w-7xl px-4 pb-24 pt-28 sm:px-6" ref={top}>
+      <main id="public-main" tabIndex={-1} className="mx-auto max-w-7xl px-4 pb-24 pt-28 sm:px-6">
         <div className="grid gap-10 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)]">
           <aside className="lg:sticky lg:top-28 lg:h-fit">
             {acceptingRequests && <div className="eyebrow mb-4">درخواست دسترسی</div>}
@@ -111,7 +116,8 @@ export default function RequestPage() {
             {acceptingRequests && !done && (
               <ol className="mt-8 space-y-1" data-testid="request-stepper">
                 {STEPS.map((s, i) => (
-                  <li key={s.title} className={cn("flex items-center gap-3 rounded-2xl p-3 transition", i === step && "bg-surface shadow-[var(--shadow)]")}>
+                  <li key={s.title} aria-current={i === step ? "step" : undefined}
+                    className={cn("flex items-center gap-3 rounded-2xl p-3 transition", i === step && "bg-surface shadow-[var(--shadow)]")}>
                     <span className={cn("grid size-10 place-items-center rounded-xl transition",
                       i < step ? "bg-brand text-brand-ink" : i === step ? "bg-brand-soft text-brand" : "bg-surface-2 text-muted")}>
                       {i < step ? <Check className="size-5" /> : <s.icon className="size-5" />}
@@ -146,7 +152,7 @@ export default function RequestPage() {
                   {/* تله ربات — برای انسان دیده نمی‌شود */}
                   <input type="text" name="company_fax" tabIndex={-1} autoComplete="off" value={form.company_fax} onChange={set("company_fax")} className="sr-only" aria-hidden="true" />
 
-                  <div key={step} className="animate-rise">
+                  <div key={step} ref={stepContent} tabIndex={-1} role="group" aria-label={STEPS[step].title} className="animate-rise scroll-mt-20">
                     {step === 0 && (
                       <div className="grid gap-5 sm:grid-cols-2">
                         <Field label="نام تجاری *"><Input required minLength={2} maxLength={200} value={form.name} onChange={set("name")} placeholder="مثلاً فروشگاه نمونه" data-testid="req-name" /></Field>
@@ -173,8 +179,8 @@ export default function RequestPage() {
                           <Field label="تعداد انبار" hint="اختیاری"><Input type="number" min={0} max={10000} value={form.warehouse_count} onChange={set("warehouse_count")} /></Field>
                           <Field label="تعداد خودرو / راننده" hint="اختیاری"><Input type="number" min={0} max={100000} value={form.fleet_size} onChange={set("fleet_size")} /></Field>
                         </div>
-                        <div>
-                          <div className="mb-2 text-sm font-medium text-text-2">بخش‌های مورد نیاز *</div>
+                        <fieldset className="min-w-0">
+                          <legend className="mb-2 text-sm font-medium text-text-2">بخش‌های مورد نیاز *</legend>
                           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                             {Object.entries(FEATURES).map(([key, label]) => {
                               const on = form.requested_features.includes(key);
@@ -188,7 +194,7 @@ export default function RequestPage() {
                               );
                             })}
                           </div>
-                        </div>
+                        </fieldset>
                         <Field label="توضیحات" hint="اختیاری — نیاز خاص یا سؤالی که دارید"><Textarea rows={3} maxLength={2000} value={form.notes} onChange={set("notes")} /></Field>
                       </div>
                     )}
@@ -199,7 +205,7 @@ export default function RequestPage() {
                         <Field label="ایمیل *"><Input className="ltr" type="email" required value={form.contact_email} onChange={set("contact_email")} data-testid="req-email" /></Field>
                         <Field label="تلفن ثابت" hint="اختیاری"><Input className="ltr" inputMode="tel" value={form.phone} onChange={set("phone")} /></Field>
                         <div className="sm:col-span-2">
-                          <Choice label={<>چطور با ما آشنا شدید؟ <span className="text-xs font-normal text-muted">(اختیاری — با کلیک دوباره، انتخاب برداشته می‌شود)</span></>}
+                          <Choice label={<>چطور با ما آشنا شدید؟ <span className="text-xs font-normal text-muted">(اختیاری — با انتخاب دوباره، پاسخ پاک می‌شود)</span></>}
                             options={REFERRAL_SOURCES} value={form.referral_source} testId="req-referral" clearable
                             onPick={v => setForm(f => ({ ...f, referral_source: v, referral_detail: v === f.referral_source ? f.referral_detail : "" }))} />
                           {(form.referral_source === "other" || form.referral_source === "referral") && (
@@ -228,7 +234,7 @@ export default function RequestPage() {
                     )}
                   </div>
 
-                  {error && <p className="mt-6 rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger" data-testid="request-error">{error}</p>}
+                  {error && <p role="alert" className="mt-6 rounded-xl bg-danger-soft px-4 py-3 text-sm text-danger" data-testid="request-error">{error}</p>}
                   <div className="mt-8 flex items-center justify-between gap-3 border-t border-border pt-6">
                     {step > 0 ? <Button type="button" variant="ghost" icon={<ArrowRight className="size-4" />} onClick={() => { setError(null); setStep(step - 1); }}>مرحله قبل</Button> : <span />}
                     <Button type="submit" size="lg" loading={submit.isPending} data-testid={step < 2 ? "request-next" : "request-submit"}>
@@ -249,32 +255,45 @@ export default function RequestPage() {
 
 function Choice({ label, options, value, onPick, className, testId, clearable = false }: {
   label: ReactNode; options: Record<string, string>; value: string; onPick: (v: string) => void; className?: string; testId?: string;
-  /** کلیک دوباره روی گزینه انتخاب‌شده، انتخاب را برمی‌دارد (برای سؤال‌های اختیاری) */
+  /** انتخاب دوبارهٔ همان گزینه، پاسخ اختیاری را پاک می‌کند. */
   clearable?: boolean;
 }) {
+  const group = useId();
   return (
-    <div className={className} role="radiogroup" data-testid={testId}>
-      <div className="mb-2 text-sm font-medium text-text-2">{label}</div>
+    <fieldset className={cn("min-w-0", className)} data-testid={testId}>
+      <legend className="mb-2 text-sm font-medium text-text-2">{label}</legend>
       <div className="flex flex-wrap gap-2">
-        {Object.entries(options).map(([k, v]) => (
-          <button type="button" key={k} role="radio" aria-checked={value === k} data-value={k} onClick={() => onPick(clearable && value === k ? "" : k)}
-            className={cn("rounded-xl border px-3.5 py-2 text-sm transition",
-              value === k ? "border-brand bg-brand text-brand-ink" : "border-border bg-surface text-text-2 hover:border-border-strong hover:text-text")}>
-            {v}
-          </button>
-        ))}
+        {Object.entries(options).map(([key, text]) => {
+          const selected = value === key;
+          const optionClass = cn("rounded-xl border px-3.5 py-2 text-sm transition",
+            selected ? "border-brand bg-brand text-brand-ink" : "border-border bg-surface text-text-2 hover:border-border-strong hover:text-text");
+          return clearable ? (
+            <button type="button" key={key} aria-pressed={selected} data-value={key} className={optionClass} onClick={() => onPick(selected ? "" : key)}>
+              {text}
+            </button>
+          ) : (
+            <label key={key} data-value={key} className="relative cursor-pointer">
+              <input type="radio" name={group} value={key} checked={selected} onChange={() => onPick(key)} className="peer sr-only" />
+              <span className={cn("block peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand", optionClass)}>
+                {text}
+              </span>
+            </label>
+          );
+        })}
       </div>
-    </div>
+    </fieldset>
   );
 }
 
 function Success({ result, onAgain }: { result: Schemas["OrganizationRequestSubmitted"]; onAgain?: () => void }) {
   const [copied, setCopied] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, []);
   return (
     <div className="card overflow-hidden" data-testid="request-success">
       <div className="bg-linear-to-l from-brand to-brand-strong p-8 text-brand-ink">
         <div className="grid size-14 animate-rise place-items-center rounded-2xl bg-white/20"><Check className="size-7" strokeWidth={3} /></div>
-        <h2 className="mt-5 text-2xl font-black">درخواست شما ثبت شد</h2>
+        <h2 ref={heading} tabIndex={-1} className="mt-5 scroll-mt-20 text-2xl font-black">درخواست شما ثبت شد</h2>
         <p className="mt-2 opacity-90">{result.message}</p>
       </div>
       <div className="p-8">
@@ -294,23 +313,49 @@ function Success({ result, onAgain }: { result: Schemas["OrganizationRequestSubm
 }
 
 function StatusLookup() {
+  const { hash, key } = useLocation();
+  const section = useRef<HTMLElement>(null);
   const [code, setCode] = useState("");
   const lookup = useMutation({
     mutationFn: (c: string) => unwrap(api.GET("/organization-requests/status/{tracking_code}", { params: { path: { tracking_code: c } } })),
   });
+  const status = lookup.data && REQUEST_STATUS[lookup.data.status];
+
+  useEffect(() => {
+    const target = section.current;
+    if (hash !== "#status" || !target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: "instant" });
+  }, [hash, key]);
+
   return (
-    <section id="status" className="card mt-8 p-6 sm:p-8">
-      <h2 className="flex items-center gap-2 text-lg font-bold"><Search className="size-5 text-brand" />پیگیری درخواست</h2>
-      <p className="mt-1 text-sm text-muted">کد پیگیری‌ای را که پس از ثبت گرفتید وارد کنید.</p>
-      <form className="mt-5 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); if (code.trim()) lookup.mutate(latinDigits(code.trim()).toUpperCase()); }}>
-        <Input className="ltr max-w-xs flex-1 font-mono" placeholder="REQ-..." value={code} onChange={e => setCode(e.target.value)} data-testid="status-code" />
-        <Button type="submit" variant="soft" loading={lookup.isPending}>پیگیری</Button>
+    <section id="status" ref={section} tabIndex={-1} aria-labelledby="request-status-title" className="card mt-8 scroll-mt-20! p-6 sm:p-8">
+      <h2 id="request-status-title" className="flex items-center gap-2 text-lg font-bold"><Search aria-hidden className="size-5 text-brand" />پیگیری درخواست</h2>
+      <p id="status-code-hint" className="mt-1 text-sm text-muted">کد پیگیری‌ای را که پس از ثبت گرفتید وارد کنید.</p>
+      <form aria-labelledby="request-status-title" className="mt-4 grid max-w-md items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]"
+        onSubmit={e => {
+          e.preventDefault();
+          const submittedCode = latinDigits(code.trim()).toUpperCase();
+          if (submittedCode && !lookup.isPending) lookup.mutate(submittedCode);
+        }}>
+        <Field label="کد پیگیری درخواست">
+          <Input dir="ltr" required autoCapitalize="characters" spellCheck={false} aria-describedby="status-code-hint"
+            className="font-mono text-base focus-visible:ring-2 focus-visible:ring-brand" placeholder="REQ-..." value={code}
+            onChange={e => setCode(e.target.value)} data-testid="status-code" />
+        </Field>
+        <Button type="submit" variant="soft" aria-disabled={lookup.isPending || undefined}>پیگیری</Button>
       </form>
-      {lookup.error && <p className="mt-4 text-sm text-danger" data-testid="status-error">{errorMessage(lookup.error)}</p>}
+      <div role="status" aria-atomic="true">
+        {lookup.isPending ? (
+          <p className="mt-4 text-sm text-muted">در حال پیگیری درخواست…</p>
+        ) : lookup.error ? (
+          <p className="mt-4 text-sm text-danger" data-testid="status-error">{errorMessage(lookup.error)}</p>
+        ) : lookup.data && <span className="sr-only">وضعیت درخواست: {status?.label ?? lookup.data.status}</span>}
+      </div>
       {lookup.data && (
         <div className="mt-5 grid animate-rise gap-3 rounded-2xl border border-border bg-surface-2 p-5 text-sm sm:grid-cols-2" data-testid="status-result">
           <div><span className="text-muted">سازمان: </span><b>{lookup.data.name}</b></div>
-          <div><span className="text-muted">وضعیت: </span><Badge tone={REQUEST_STATUS[lookup.data.status]?.tone ?? "muted"} dot>{REQUEST_STATUS[lookup.data.status]?.label ?? lookup.data.status}</Badge></div>
+          <div><span className="text-muted">وضعیت: </span><Badge tone={status?.tone ?? "muted"} dot>{status?.label ?? lookup.data.status}</Badge></div>
           <div><span className="text-muted">تاریخ ثبت: </span>{faDate(lookup.data.created_at)}</div>
           {lookup.data.reviewed_at && <div><span className="text-muted">تاریخ بررسی: </span>{faDate(lookup.data.reviewed_at)}</div>}
           {lookup.data.rejection_reason && <div className="text-danger sm:col-span-2">دلیل: {lookup.data.rejection_reason}</div>}

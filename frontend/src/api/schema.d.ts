@@ -231,6 +231,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List My Passkeys */
+        get: operations["list_my_passkeys_auth_passkeys_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/passkeys/registration/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Registration Options */
+        post: operations["registration_options_auth_passkeys_registration_options_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/passkeys/registration/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Registration Verify */
+        post: operations["registration_verify_auth_passkeys_registration_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/passkeys/login/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login Options */
+        post: operations["login_options_auth_passkeys_login_options_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/passkeys/login/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login Verify */
+        post: operations["login_verify_auth_passkeys_login_verify_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/passkeys/{credential_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke */
+        post: operations["revoke_auth_passkeys__credential_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/users/me": {
         parameters: {
             query?: never;
@@ -242,6 +344,23 @@ export interface paths {
         get: operations["get_current_user_info_users_me_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/users/me/gs1-sample/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** تأیید مشاهدهٔ کد آزمایشی GS1 سازمان */
+        post: operations["acknowledge_gs1_sample_users_me_gs1_sample_acknowledge_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -898,6 +1017,23 @@ export interface paths {
          * @description **سطح دسترسی:** ادمین سازمان همه گزینه‌ها؛ مدیر انبار مبدأ فقط «برگشت به انبار». موجودی فقط با «برگشت به انبار» برمی‌گردد.
          */
         post: operations["resolve_failure_orders__order_id__resolve_failure_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/orders/{order_id}/delivery-outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** ثبت نتیجهٔ تحویل راننده با امکان ارسال دوباره */
+        post: operations["record_delivery_outcome_orders__order_id__delivery_outcome_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4783,6 +4919,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/shipping/epcis/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** رویدادهای بسته‌بندی و ارسال EPCIS */
+        get: operations["epcis_events_shipping_epcis_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/shipping/epcis/document": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** ساخت سند EPCIS 2.0 برای رویدادهای انتخاب‌شده */
+        get: operations["epcis_document_shipping_epcis_document_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/shipping/epcis/test-receiver": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** دریافت سند EPCIS در گیرندهٔ آزمایشی */
+        post: operations["epcis_capture_shipping_epcis_test_receiver_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/shipping/queue": {
         parameters: {
             query?: never;
@@ -5101,7 +5288,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 🖨️ برچسب PDF با بارکد Code128 و QR (چاپ مجدد با دلیل) */
+        /** 🖨️ برچسب PDF داخلی یا GS1-128 بسته، با کنترل چاپ مجدد */
         post: operations["print_labels_labels_print_post"];
         delete?: never;
         options?: never;
@@ -5119,6 +5306,41 @@ export interface paths {
         /** 📜 سابقه چاپ برچسب‌ها */
         get: operations["label_history_labels_history_get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/labels/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 📦 بسته‌های انبار برای چاپ برچسب */
+        get: operations["label_packages_labels_packages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/labels/gs1": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** ⚙️ وضعیت صدور SSCC برای سازمان */
+        get: operations["gs1_settings_labels_gs1_get"];
+        /** ⚙️ تنظیم پیش‌شمارهٔ رسمی GS1 سازمان */
+        put: operations["update_gs1_settings_labels_gs1_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -5600,6 +5822,17 @@ export interface components {
             /** Note */
             note?: string | null;
         };
+        /** Assertion */
+        Assertion: {
+            /** Clientdatajson */
+            clientDataJSON: string;
+            /** Authenticatordata */
+            authenticatorData: string;
+            /** Signature */
+            signature: string;
+            /** Userhandle */
+            userHandle?: string | null;
+        };
         /** AttemptLineOut */
         AttemptLineOut: {
             /** Product Name */
@@ -5610,6 +5843,13 @@ export interface components {
             returned_quantity: number;
             /** Reason */
             reason?: string | null;
+        };
+        /** Attestation */
+        Attestation: {
+            /** Clientdatajson */
+            clientDataJSON: string;
+            /** Attestationobject */
+            attestationObject: string;
         };
         /** AuditLogItem */
         AuditLogItem: {
@@ -6022,6 +6262,13 @@ export interface components {
             by_category: components["schemas"]["PlanBreakdown"][];
             /** By Warehouse */
             by_warehouse: components["schemas"]["PlanBreakdown"][];
+        };
+        /** CaptureResult */
+        CaptureResult: {
+            /** Received */
+            received: number;
+            /** Duplicates */
+            duplicates: number;
         };
         /** CheckpointIn */
         CheckpointIn: {
@@ -6526,6 +6773,30 @@ export interface components {
             delivered_quantity: number;
             /** Reason */
             reason: string;
+        };
+        /** DeliveryOutcomeRequest */
+        DeliveryOutcomeRequest: {
+            /**
+             * Order Status
+             * @enum {string}
+             */
+            order_status: "delivered" | "failed";
+            /** Note */
+            note?: string | null;
+            /** Recipient Name */
+            recipient_name?: string | null;
+            /** Recipient Role */
+            recipient_role?: ("self" | "family" | "colleague" | "guard" | "other") | null;
+            /** Exception Note */
+            exception_note?: string | null;
+            /** Failure Reason */
+            failure_reason?: ("recipient_absent" | "wrong_address" | "refused" | "damaged" | "access_issue" | "vehicle_issue" | "other") | null;
+            /** Next Attempt At */
+            next_attempt_at?: string | null;
+            /** Delivery Lines */
+            delivery_lines?: components["schemas"]["DeliveryLineIn"][] | null;
+            /** Expected Attempt No */
+            expected_attempt_no: number;
         };
         /** DeprovisionOut */
         DeprovisionOut: {
@@ -7123,6 +7394,34 @@ export interface components {
             service_level: number;
             source: components["schemas"]["ParamSource"];
         };
+        /** EpcisBody */
+        EpcisBody: {
+            /** Eventlist */
+            eventList: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** EpcisDocument */
+        EpcisDocument: {
+            /** @Context */
+            "@context": "https://ref.gs1.org/standards/epcis/2.0.1/epcis-context.jsonld"[];
+            /**
+             * Type
+             * @constant
+             */
+            type: "EPCISDocument";
+            /**
+             * Schemaversion
+             * @constant
+             */
+            schemaVersion: "2.0";
+            /**
+             * Creationdate
+             * Format: date-time
+             */
+            creationDate: string;
+            epcisBody: components["schemas"]["EpcisBody"];
+        };
         /** EscalateIn */
         EscalateIn: {
             /** Reason */
@@ -7143,6 +7442,52 @@ export interface components {
             at_risk: boolean;
             /** Reason */
             reason?: string | null;
+        };
+        /** EventPage */
+        EventPage: {
+            /** Total */
+            total: number;
+            /** Items */
+            items: components["schemas"]["EventSummary"][];
+        };
+        /** EventSummary */
+        EventSummary: {
+            /** Id */
+            id: number;
+            /**
+             * Step
+             * @enum {string}
+             */
+            step: "packing" | "shipping";
+            /** Sscc */
+            sscc: string;
+            /** Sample */
+            sample: boolean;
+            /** Package Id */
+            package_id: number;
+            /** Package Code */
+            package_code: string;
+            /** Order Id */
+            order_id: number;
+            /** Tracking Code */
+            tracking_code: string;
+            /** Warehouse Id */
+            warehouse_id: number | null;
+            /** Warehouse Code */
+            warehouse_code: string | null;
+            /** Shipment Id */
+            shipment_id: number | null;
+            /** Shipment Code */
+            shipment_code: string | null;
+            /**
+             * Event Time
+             * Format: date-time
+             */
+            event_time: string;
+            /** Received At */
+            received_at: string | null;
+            /** Capture Id */
+            capture_id: string | null;
         };
         /** ExceptionDetailOut */
         ExceptionDetailOut: {
@@ -7652,6 +7997,22 @@ export interface components {
             /** Active */
             active: boolean;
         };
+        /** Gs1SettingsIn */
+        Gs1SettingsIn: {
+            /** Company Prefix */
+            company_prefix?: string | null;
+        };
+        /** Gs1SettingsOut */
+        Gs1SettingsOut: {
+            /** Company Prefix */
+            company_prefix: string | null;
+            /** Sample Prefix */
+            sample_prefix: string;
+            /** Test Mode */
+            test_mode: boolean;
+            /** Prefix Locked */
+            prefix_locked: boolean;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -8064,6 +8425,33 @@ export interface components {
             /** Detail */
             detail?: string | null;
         };
+        /** LabelPackageOut */
+        LabelPackageOut: {
+            /** Id */
+            id: number;
+            /** Code */
+            code: string;
+            /** Sequence */
+            sequence: number;
+            /** Order Id */
+            order_id: number;
+            /** Tracking Code */
+            tracking_code: string;
+            /** Destination City */
+            destination_city?: string | null;
+            /** Sscc */
+            sscc?: string | null;
+            /**
+             * Sscc Test
+             * @default false
+             */
+            sscc_test: boolean;
+            /**
+             * Gs1 Printed
+             * @default false
+             */
+            gs1_printed: boolean;
+        };
         /** LabelPrintIn */
         LabelPrintIn: {
             /**
@@ -8071,6 +8459,12 @@ export interface components {
              * @enum {string}
              */
             label_type: "product" | "location" | "package";
+            /**
+             * Label Format
+             * @default legacy
+             * @enum {string}
+             */
+            label_format: "legacy" | "gs1";
             /** Ids */
             ids: number[];
             /**
@@ -8087,6 +8481,12 @@ export interface components {
             id: number;
             /** Label Type */
             label_type: string;
+            /**
+             * Label Format
+             * @default legacy
+             * @enum {string}
+             */
+            label_format: "legacy" | "gs1";
             /** Target Id */
             target_id: number;
             /** Target Code */
@@ -8405,6 +8805,39 @@ export interface components {
              */
             contents: components["schemas"]["LocationContentOut"][];
         };
+        /** LoginCredential */
+        LoginCredential: {
+            /** Id */
+            id: string;
+            /** Rawid */
+            rawId: string;
+            /**
+             * Type
+             * @constant
+             */
+            type: "public-key";
+            response: components["schemas"]["Assertion"];
+        };
+        /** LoginFinish */
+        LoginFinish: {
+            /** Username */
+            username: string;
+            /** Challenge */
+            challenge: string;
+            credential: components["schemas"]["LoginCredential"];
+            /**
+             * Remember
+             * @default false
+             */
+            remember: boolean;
+        };
+        /** LoginOptions */
+        LoginOptions: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+        };
         /** ManualCheck */
         ManualCheck: {
             /** Key */
@@ -8548,6 +8981,8 @@ export interface components {
             /** Created At */
             created_at?: string | null;
             organization?: components["schemas"]["OrganizationBrief"] | null;
+            /** Gs1 Sample Notice */
+            gs1_sample_notice?: string | null;
             /** Tour State */
             tour_state?: {
                 [key: string]: string;
@@ -8705,6 +9140,21 @@ export interface components {
             /** Top Products */
             top_products: components["schemas"]["MarginProduct"][];
         };
+        /** MonitoringCheck */
+        MonitoringCheck: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "queue" | "backup" | "uploads";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "critical" | "unknown";
+            /** Message */
+            message: string;
+        };
         /**
          * MovementLineOut
          * @description بخشی از یک گردش: چه مقدار از کدام محل/بچ/سریال/مالک.
@@ -8799,15 +9249,6 @@ export interface components {
             product_id?: number | null;
             /** Warehouse Id */
             warehouse_id?: number | null;
-        };
-        /** MonitoringCheck */
-        MonitoringCheck: {
-            /** Key */
-            key: "queue" | "backup" | "uploads";
-            /** Status */
-            status: "ok" | "warning" | "critical" | "unknown";
-            /** Message */
-            message: string;
         };
         /** OperationsMonitoring */
         OperationsMonitoring: {
@@ -9700,6 +10141,13 @@ export interface components {
             id: number;
             /** Code */
             code: string;
+            /** Sscc */
+            sscc?: string | null;
+            /**
+             * Sscc Test
+             * @default false
+             */
+            sscc_test: boolean;
             /** Sequence */
             sequence: number;
             /** Length Cm */
@@ -11194,6 +11642,13 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** Reauthentication */
+        Reauthentication: {
+            /** Password */
+            password: string;
+            /** Code */
+            code: string;
+        };
         /** ReceiptCloseIn */
         ReceiptCloseIn: {
             /** Note */
@@ -11489,6 +11944,27 @@ export interface components {
             line_ids: number[];
             /** Note */
             note?: string | null;
+        };
+        /** RegistrationCredential */
+        RegistrationCredential: {
+            /** Id */
+            id: string;
+            /** Rawid */
+            rawId: string;
+            /**
+             * Type
+             * @constant
+             */
+            type: "public-key";
+            response: components["schemas"]["Attestation"];
+        };
+        /** RegistrationFinish */
+        RegistrationFinish: {
+            /** Challenge */
+            challenge: string;
+            credential: components["schemas"]["RegistrationCredential"];
+            /** Name */
+            name: string;
         };
         /** ReplayIn */
         ReplayIn: {
@@ -11931,6 +12407,13 @@ export interface components {
             title: string;
             /** Subtitle */
             subtitle?: string | null;
+            /** Sscc */
+            sscc?: string | null;
+            /**
+             * Sscc Test
+             * @default false
+             */
+            sscc_test: boolean;
             /** Path */
             path: string;
         };
@@ -14572,6 +15055,191 @@ export interface operations {
             };
         };
     };
+    list_my_passkeys_auth_passkeys_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    registration_options_auth_passkeys_registration_options_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Reauthentication"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registration_verify_auth_passkeys_registration_verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrationFinish"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    login_options_auth_passkeys_login_options_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginOptions"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    login_verify_auth_passkeys_login_verify_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginFinish"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_auth_passkeys__credential_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                credential_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Reauthentication"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_current_user_info_users_me_get: {
         parameters: {
             query?: never;
@@ -14589,6 +15257,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MeResponse"];
                 };
+            };
+        };
+    };
+    acknowledge_gs1_sample_users_me_gs1_sample_acknowledge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -16030,6 +16716,44 @@ export interface operations {
             };
         };
     };
+    record_delivery_outcome_orders__order_id__delivery_outcome_post: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description کلید یکتای کلاینت برای هر عملیات ثبت (۸ تا ۶۴ نویسه)؛ تکرار درخواست با همین کلید نتیجه قبلی را برمی‌گرداند. */
+                "Idempotency-Key": string | null;
+            };
+            path: {
+                order_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryOutcomeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryAttemptOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     re_reserve_orders__order_id__re_reserve_post: {
         parameters: {
             query?: never;
@@ -16129,7 +16853,10 @@ export interface operations {
             query?: {
                 photo_type?: "delivery" | "damage" | "door" | "other";
             };
-            header?: never;
+            header?: {
+                /** @description کلید یکتای کلاینت برای هر عملیات ثبت (۸ تا ۶۴ نویسه)؛ تکرار درخواست با همین کلید نتیجه قبلی را برمی‌گرداند. */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 order_id: number;
                 attempt_no: number;
@@ -24391,6 +25118,107 @@ export interface operations {
             };
         };
     };
+    epcis_events_shipping_epcis_events_get: {
+        parameters: {
+            query?: {
+                warehouse_id?: number | null;
+                order_id?: number | null;
+                step?: ("packing" | "shipping") | null;
+                search?: string | null;
+                received?: boolean;
+                page?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    epcis_document_shipping_epcis_document_get: {
+        parameters: {
+            query: {
+                event_id: number[];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpcisDocument"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    epcis_capture_shipping_epcis_test_receiver_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EpcisDocument"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     packing_queue_shipping_queue_get: {
         parameters: {
             query?: {
@@ -25102,6 +25930,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LabelPrintOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    label_packages_labels_packages_get: {
+        parameters: {
+            query?: {
+                warehouse_id?: number | null;
+                search?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelPackageOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gs1_settings_labels_gs1_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Gs1SettingsOut"];
+                };
+            };
+        };
+    };
+    update_gs1_settings_labels_gs1_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Gs1SettingsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Gs1SettingsOut"];
                 };
             };
             /** @description Validation Error */

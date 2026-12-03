@@ -1,12 +1,14 @@
 """اجرای سفارش و جابه‌جایی (فصل‌های ۱۱ تا ۱۵): سفارش معوق، سفارش انتقال، تأمین مجدد و ABC، پیکینگ، بسته‌بندی و ارسال، تعیین تکلیف."""
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
+from pydantic import Field
 
 from app.core.wms import BACKORDER_STATUSES, DISPOSITION_ACTIONS, PICK_LIST_STATUSES, SHIPMENT_STATUSES, TRANSFER_STATUSES
 from app.database import db_dependency
 from app.dependencies import IdempotencyKey, user_dependency
 from app.models_fulfillment import PickLine
+from app.schemas.epcis import CaptureResult, EpcisDocument, EventPage, MAX_EVENTS_PER_DOCUMENT, Step
 from app.schemas.fulfillment import (
     WorkClaimOut,
     AbcRowOut, AbcRunIn, AbcRunOut, AllocateIn, AllocateOut, BackorderOut, DispatchIn, DispositionCreate, DispositionOut,
@@ -17,7 +19,7 @@ from app.schemas.fulfillment import (
 from app.schemas.order import OrderResponse
 from app.services import (
     work_claim_service,
-    audit_service, backorder_service, disposition_service, picking_service, replenishment_rule_service, shipping_service,
+    audit_service, backorder_service, disposition_service, epcis_service, picking_service, replenishment_rule_service, shipping_service,
     transfer_order_service,
 )
 from app.services.exceptions import DomainError
@@ -187,6 +189,26 @@ def cancel_pick_list(data: ReasonIn, db: db_dependency, user: user_dependency, p
 
 
 # ---------------------------------------------------------------- بسته‌بندی و ارسال
+@shipping.get("/epcis/events", response_model=EventPage, summary="رویدادهای بسته‌بندی و ارسال EPCIS")
+def epcis_events(db: db_dependency, user: user_dependency,
+                 warehouse_id: int | None = Query(None, gt=0), order_id: int | None = Query(None, gt=0),
+                 step: Step | None = None, search: str | None = Query(None, max_length=100),
+                 received: bool = False, page: int = Query(1, ge=1), limit: int = Query(25, ge=1, le=50)):
+    return _call(epcis_service.list_events, db, user, warehouse_id=warehouse_id, order_id=order_id,
+                 step=step, search=search, received=received, page=page, limit=limit)
+
+
+@shipping.get("/epcis/document", response_model=EpcisDocument, summary="ساخت سند EPCIS 2.0 برای رویدادهای انتخاب‌شده")
+def epcis_document(db: db_dependency, user: user_dependency,
+                   event_id: Annotated[list[Annotated[int, Field(gt=0)]], Query(min_length=1, max_length=MAX_EVENTS_PER_DOCUMENT)]):
+    return _call(epcis_service.export_document, db, user, event_id)
+
+
+@shipping.post("/epcis/test-receiver", response_model=CaptureResult, summary="دریافت سند EPCIS در گیرندهٔ آزمایشی")
+def epcis_capture(data: EpcisDocument, db: db_dependency, user: user_dependency):
+    return _call(epcis_service.receive, db, user, data.epcisBody.eventList)
+
+
 @shipping.get("/queue", response_model=list[PackingQueueOut], summary="🧾 سفارش‌های آماده بسته‌بندی و ارسال")
 def packing_queue(db: db_dependency, user: user_dependency, warehouse_id: Optional[int] = Query(None, gt=0)):
     return _call(shipping_service.packing_queue, db, user, warehouse_id)

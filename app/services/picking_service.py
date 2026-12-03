@@ -25,7 +25,7 @@ from app.core.wms import (
     ALLOCATABLE_LOCATION_TYPES, AVAILABLE, FULFILLMENT_LABELS, PICK_LIST_STATUS_LABELS, PICK_STRATEGY_LABELS,
 )
 from app.models import (
-    Location, Order, PickLine, PickList, Product, StockBalance, StockReservation, User, Warehouse,
+    DomainEvent, Location, Order, PickLine, PickList, Product, StockBalance, StockDocument, StockReservation, User, Warehouse,
 )
 from app.services import (
     work_claim_service,
@@ -268,20 +268,34 @@ def _refresh_list(pick_list: PickList) -> None:
 
 
 def _lock_line(db: Session, user: User, line_id: int) -> PickLine:
-    line = db.query(PickLine).filter(PickLine.id == line_id).with_for_update().first()
+    line = db.query(PickLine).filter(PickLine.id == line_id).populate_existing().with_for_update().first()
     if line is None:
         raise NotFoundError("سطر برداشت یافت نشد.")
     location_service.scope_warehouse_work(user, line.warehouse_id)
-    if line.status != "open":
-        raise ConflictError("این سطر قبلاً بسته شده است.")
-    work_claim_service.ensure_holder(line, user)
     return line
 
 
+def _require_open_line(line: PickLine, user: User) -> None:
+    if line.status != "open":
+        raise ConflictError("این سطر قبلاً بسته شده است.")
+    work_claim_service.ensure_holder(line, user)
+
+
 def pick(db: Session, user: User, line_id: int, data, idempotency_key: str | None = None) -> dict:
+    # Check replays under the same row lock, before checking status or the current claim.
+    line = _lock_line(db, user, line_id)
+    pick_list_id = line.pick_list_id
+
     def create(key, digest):
         try:
-            line = _lock_line(db, user, line_id)
+            if key:
+                # Scans recorded before this migration only have a key on a staging document.
+                legacy = db.query(StockDocument).filter(StockDocument.idempotency_key == key).first()
+                if legacy is not None:
+                    if legacy.request_hash != digest or legacy.created_by_id != user.id:
+                        raise stock_document_service.IdempotencyConflictError()
+                    return None
+            _require_open_line(line, user)
             product = db.get(Product, line.product_id)
             remaining = line.quantity - line.picked_quantity
             if data.quantity > remaining:
@@ -299,7 +313,6 @@ def pick(db: Session, user: User, line_id: int, data, idempotency_key: str | Non
             if line.lot_number and (data.lot_scan or "").strip().upper() != line.lot_number.upper():
                 raise ScanMismatchError(f"بچ اسکن‌شده با بچ سطر ({line.lot_number}) یکی نیست؛ FEFO این بچ را تعیین کرده است.")
             pick_list = db.get(PickList, line.pick_list_id)
-            document = None
             line.picked_quantity += data.quantity
             line.picked_at, line.picked_by_id = _now(), user.id
             if pick_list.staging_location_id is not None:
@@ -322,10 +335,11 @@ def pick(db: Session, user: User, line_id: int, data, idempotency_key: str | Non
                 work_claim_service.clear(line)
             _refresh_list(pick_list)
             _refresh_order(db, line.order_id)
-            event_bus.emit(db, "pick.line.picked", "pick_list", pick_list.id,
-                           {"line_id": line.id, "order_id": line.order_id, "product_id": line.product_id,
-                            "location_id": line.location_id, "quantity": data.quantity}, organization_id=line.organization_id,
-                           actor=user)
+            event = event_bus.emit(db, "pick.line.picked", "pick_list", pick_list.id,
+                                   {"line_id": line.id, "order_id": line.order_id, "product_id": line.product_id,
+                                    "location_id": line.location_id, "quantity": data.quantity}, organization_id=line.organization_id,
+                                   actor=user)
+            event.idempotency_key, event.request_hash = key, digest
             if pick_list.status == "picked":
                 event_bus.emit(db, "pick.list.completed", "pick_list", pick_list.id, {"code": pick_list.code},
                                organization_id=pick_list.organization_id, actor=user)
@@ -333,25 +347,23 @@ def pick(db: Session, user: User, line_id: int, data, idempotency_key: str | Non
                 from app.services import replenishment_rule_service
                 replenishment_rule_service.check(db, user, [line.location_id])
             db.commit()
-            return document or line
+            return event
         except Exception:
             db.rollback()
             raise
 
-    if idempotency_key:
-        from app.models import StockDocument
-        stock_document_service.idempotent(db, StockDocument, idempotency_key, f"pick:{line_id}", data.model_dump(mode="json"),
-                                          create)
-    else:
-        create(None, None)
-    line = db.get(PickLine, line_id)
-    return get_pick_list(db, user, line.pick_list_id)
+    event, replay = stock_document_service.idempotent(db, DomainEvent, idempotency_key, f"pick:{line_id}",
+                                                     data.model_dump(mode="json"), create)
+    if replay and event.actor_id != user.id:
+        raise stock_document_service.IdempotencyConflictError()
+    return get_pick_list(db, user, pick_list_id)
 
 
 def short(db: Session, user: User, line_id: int, data) -> dict:
     """کمبود در محل: سطر بسته و باقی‌مانده از محل‌های دیگر دوباره برنامه‌ریزی می‌شود (اختلاف موجودی با انبارگردانی)."""
     try:
         line = _lock_line(db, user, line_id)
+        _require_open_line(line, user)
         pick_list = db.get(PickList, line.pick_list_id)
         missing = line.quantity - line.picked_quantity
         line.status, line.short_reason = "short", data.reason[:300]

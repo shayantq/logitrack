@@ -1,5 +1,5 @@
 /** صفحه «سوالات متداول»: دسته‌بندی، جست‌وجو و لینک مستقیم به هر پرسش (/faq#q-<id>) */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import * as Accordion from "@radix-ui/react-accordion";
 import { ChevronDown, Link2, Search, SearchX, X } from "lucide-react";
@@ -17,6 +17,7 @@ const norm = (s: string) => s.toLowerCase()
 export default function FaqPage() {
   const { hash } = useLocation();
   const toast = useToast();
+  const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<string | null>(null);
   const [open, setOpen] = useState<string[]>([]);
@@ -48,21 +49,25 @@ export default function FaqPage() {
   };
 
   return (
-    <InfoLayout title="سوالات متداول" testId="faq-page" eyebrow="سوالات متداول"
+    <InfoLayout testId="faq-page" eyebrow="سوالات متداول"
       heading={<>هر سؤالی درباره {BRAND.nameFa} دارید،<br className="hidden sm:block" /> احتمالاً پاسخش این‌جاست.</>}
       lead={`${faNumber(allCount)} پرسش پرتکرار سازمان‌ها، از ثبت درخواست تا کمیسیون رانندگان و امنیت داده‌ها.`}
       hero={
-        <label className="relative block max-w-xl">
-          <Search className="pointer-events-none absolute start-4 top-1/2 size-5 -translate-y-1/2 text-muted" />
-          <input value={query} onChange={e => setQuery(e.target.value)} placeholder="جست‌وجو در پرسش‌ها؛ مثلاً «کمیسیون» یا «مدارک»"
-            className="h-14 w-full rounded-2xl border border-border-strong bg-surface pe-12 ps-12 text-base shadow-[var(--shadow)] outline-none transition focus:border-brand focus:ring-4 focus:ring-brand/15"
-            data-testid="faq-search" />
-          {query && (
-            <button type="button" onClick={() => setQuery("")} aria-label="پاک کردن" className="absolute end-3 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-text">
-              <X className="size-4" />
-            </button>
-          )}
-        </label>
+        <div className="max-w-xl">
+          <label htmlFor="faq-query" className="mb-1.5 block text-sm font-medium text-text-2">جست‌وجو در پرسش‌ها</label>
+          <div className="relative">
+            <Search aria-hidden className="pointer-events-none absolute start-4 top-1/2 size-5 -translate-y-1/2 text-muted" />
+            <input ref={search} id="faq-query" value={query} onChange={e => setQuery(e.target.value)} placeholder="مثلاً «کمیسیون» یا «مدارک»"
+              className="h-14 w-full rounded-2xl border border-border-strong bg-surface pe-12 ps-12 text-base shadow-[var(--shadow)] outline-none transition focus:border-brand focus:ring-2 focus:ring-brand"
+              data-testid="faq-search" />
+            {query && (
+              <button type="button" onClick={() => { setQuery(""); search.current?.focus(); }} aria-label="پاک کردن جست‌وجو"
+                className="absolute end-3 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-text">
+                <X aria-hidden className="size-4" />
+              </button>
+            )}
+          </div>
+        </div>
       }>
       <section className="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)] gap-10 px-4 py-16 sm:px-6 sm:py-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
         {/* دسته‌ها: روی دسکتاپ کنار صفحه ثابت، روی موبایل نوار افقی قابل اسکرول */}

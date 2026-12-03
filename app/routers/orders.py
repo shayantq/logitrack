@@ -8,7 +8,7 @@ from app.database import db_dependency
 from app.dependencies import IdempotencyKey, require_role, user_dependency
 from app.models import ACTIVE_ORDER_STATUSES, Order, RoleEnum, Vehicle
 from app.schemas.order import (
-    DeliveryEvidenceOut,
+    DeliveryEvidenceOut, DeliveryOutcomeRequest,
     DeliveryAttemptOut, OrderAssignRequest, OrderDetailResponse, OrderRequest, OrderResponse, OrderStatusRequest,
     ResolveFailureRequest,
 )
@@ -132,6 +132,16 @@ def resolve_failure(data: ResolveFailureRequest, db: db_dependency, user: user_d
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
 
+@router.post('/{order_id}/delivery-outcome', response_model=DeliveryAttemptOut, summary="ثبت نتیجهٔ تحویل راننده با امکان ارسال دوباره")
+def record_delivery_outcome(data: DeliveryOutcomeRequest, db: db_dependency, user: user_dependency,
+                            idempotency_key: IdempotencyKey, order_id: int = Path(gt=0)):
+    try:
+        attempt = order_service.record_delivery_outcome(db, user, order_id, data, idempotency_key)
+        return delivery_service.serialize(db, attempt)
+    except DomainError as e:
+        raise HTTPException(status_code=e.status_code, detail=e.message)
+
+
 @router.post('/{order_id}/re-reserve', response_model=OrderDetailResponse, summary="🔒 رزرو دوباره سفارش نگه‌داشته‌شده در بازرسی")
 def re_reserve(db: db_dependency, user: user_dependency, order_id: int = Path(gt=0)):
     try:
@@ -152,10 +162,12 @@ def delivery_attempts(db: db_dependency, user: user_dependency, order_id: int = 
 async def upload_attempt_photo(file: UploadFile, db: db_dependency, user: user_dependency, order_id: int = Path(gt=0),
                                attempt_no: int = Path(gt=0), photo_type: Literal["delivery", "damage", "door", "other"] = Query("delivery"),
                                delivery_method: Literal["handed_to_recipient", "left_at_door", "other"] = Form(description="روش تحویل؛ هویت گیرنده را تأیید نمی‌کند"),
-                               method_note: Optional[str] = Form(None, max_length=300, description="فقط برای روش «سایر» و اجباری")):
+                               method_note: Optional[str] = Form(None, max_length=300, description="فقط برای روش «سایر» و اجباری"),
+                               idempotency_key: IdempotencyKey = None):
     data = await file.read(delivery_service.MAX_PHOTO_BYTES + 1)
     try:
-        return delivery_service.save_photo(db, user, order_id, attempt_no, data, photo_type, delivery_method, method_note)
+        return delivery_service.save_photo(db, user, order_id, attempt_no, data, photo_type, delivery_method, method_note,
+                                           idempotency_key=idempotency_key)
     except DomainError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
 

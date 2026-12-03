@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core import storage
 from app.models import Order, User, Vehicle
 from app.models_productivity import DeliveryAttempt, DeliveryEvidence, DeliveryEvidenceEvent, DeliveryEvidenceNote
-from app.services import audit_service
+from app.services import audit_service, stock_document_service
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 logger = logging.getLogger("pasineh")
@@ -39,9 +39,10 @@ def _order(db: Session, user: User, order_id: int) -> Order:
     return order
 
 
-def _attempt(db: Session, user: User, order_id: int, attempt_no: int) -> DeliveryAttempt:
+def _attempt(db: Session, user: User, order_id: int, attempt_no: int, *, for_update: bool = False) -> DeliveryAttempt:
     order = _order(db, user, order_id)
-    attempt = db.query(DeliveryAttempt).filter(DeliveryAttempt.order_id == order.id, DeliveryAttempt.attempt_no == attempt_no).first()
+    query = db.query(DeliveryAttempt).filter(DeliveryAttempt.order_id == order.id, DeliveryAttempt.attempt_no == attempt_no)
+    attempt = (query.populate_existing().with_for_update() if for_update else query).first()
     # راننده فقط تلاش خودش را می‌بیند؛ 404 تا وجود تلاش دیگران فاش نشود
     if attempt is None or (user.role == "driver" and attempt.driver_id != user.id):
         raise NotFoundError("این تلاش تحویل یافت نشد.")
@@ -94,8 +95,8 @@ def _evidence(db: Session, attempt: DeliveryAttempt) -> list[dict]:
 
 
 def save_photo(db: Session, user: User, order_id: int, attempt_no: int, data: bytes, photo_type: str, delivery_method: str,
-               method_note: str | None = None) -> dict:
-    attempt = _attempt(db, user, order_id, attempt_no)
+               method_note: str | None = None, *, idempotency_key: str | None = None) -> dict:
+    attempt = _attempt(db, user, order_id, attempt_no, for_update=True)
     if user.role not in ("driver", "org_admin"):
         raise ForbiddenError("عکس مدرک را راننده همان تلاش یا ادمین سازمان ثبت می‌کند.")
     if not data:
@@ -107,6 +108,18 @@ def save_photo(db: Session, user: User, order_id: int, attempt_no: int, data: by
         raise ConflictError("برای روش «سایر» توضیح بنویسید.")
     if delivery_method != "other" and note:
         raise ConflictError("توضیح فقط برای روش «سایر» ثبت می‌شود.")
+    sha256 = hashlib.sha256(data).hexdigest()
+    digest = None
+    if idempotency_key:
+        digest = stock_document_service.request_hash("delivery-photo", {
+            "sha256": sha256, "photo_type": photo_type, "delivery_method": delivery_method, "method_note": note,
+        })
+        previous = db.query(DeliveryEvidence).filter(DeliveryEvidence.attempt_id == attempt.id,
+                                                     DeliveryEvidence.idempotency_key == idempotency_key).first()
+        if previous is not None:
+            if previous.uploaded_by_id != user.id or previous.request_hash != digest:
+                raise stock_document_service.IdempotencyConflictError()
+            return serialize(db, attempt)
     try:
         ext = storage.detect_image(data)
     except storage.InvalidFileError as e:
@@ -115,8 +128,8 @@ def save_photo(db: Session, user: User, order_id: int, attempt_no: int, data: by
     key = storage.save_new(f"deliveries/{attempt.organization_id}/{order_id}/{attempt_no}/{uuid.uuid4().hex}.{ext}", data)
     try:
         row = DeliveryEvidence(attempt_id=attempt.id, storage_key=key, photo_type=photo_type, delivery_method=delivery_method,
-                               media_type=storage.MEDIA_TYPES[ext], size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
-                               uploaded_by_id=user.id, uploaded_at=_now())
+                               media_type=storage.MEDIA_TYPES[ext], size_bytes=len(data), sha256=sha256,
+                               uploaded_by_id=user.id, uploaded_at=_now(), idempotency_key=idempotency_key, request_hash=digest)
         db.add(row)
         db.flush()
         if note:

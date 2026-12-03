@@ -13,11 +13,12 @@ from app.core.workflows import workflows
 from app.database import db_dependency
 from app.dependencies import user_dependency
 from app.schemas.control import (
-    ControlSettings, ControlSettingsIn, DataImportReport, HealthOut, KpiDashboard, LabelPrintIn, LabelPrintOut,
+    ControlSettings, ControlSettingsIn, DataImportReport, Gs1SettingsIn, Gs1SettingsOut, HealthOut, KpiDashboard,
+    LabelPackageOut, LabelPrintIn, LabelPrintOut,
     ManualCheckIn, PermissionMatrix, PermissionUpdate, ReadinessOut, ReasonBody, ScanResult, ValuationOut, WorkflowOut,
 )
 from app.services import (
-    analytics_service, control_settings, label_service, migration_io, permission_service, readiness_service, scan_service,
+    analytics_service, control_settings, gs1_service, label_service, migration_io, permission_service, readiness_service, scan_service,
     valuation_service,
 )
 from app.services.exceptions import DomainError
@@ -89,11 +90,11 @@ def get_health(db: db_dependency, user: user_dependency, warehouse_id: Optional[
 
 
 # ---------------------------------------------------------------- برچسب و اسکن
-@labels.post("/print", summary="🖨️ برچسب PDF با بارکد Code128 و QR (چاپ مجدد با دلیل)",
+@labels.post("/print", summary="🖨️ برچسب PDF داخلی یا GS1-128 بسته، با کنترل چاپ مجدد",
              response_class=Response, responses={200: {"content": {"application/pdf": {}}}})
 def print_labels(data: LabelPrintIn, db: db_dependency, user: user_dependency):
     content, filename = _call(label_service.print_labels, db, user, label_type=data.label_type, ids=data.ids,
-                              copies=data.copies, reason=data.reason)
+                              copies=data.copies, reason=data.reason, label_format=data.label_format)
     return Response(content, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{filename}"', "Access-Control-Expose-Headers": "Content-Disposition"})
 
@@ -102,6 +103,22 @@ def print_labels(data: LabelPrintIn, db: db_dependency, user: user_dependency):
 def label_history(db: db_dependency, user: user_dependency,
                   label_type: Optional[Literal["product", "location", "package"]] = None, limit: int = Query(100, ge=1, le=500)):
     return _call(label_service.history, db, user, label_type=label_type, limit=limit)
+
+
+@labels.get("/packages", response_model=list[LabelPackageOut], summary="📦 بسته‌های انبار برای چاپ برچسب")
+def label_packages(db: db_dependency, user: user_dependency, warehouse_id: int | None = Query(None, gt=0),
+                   search: str | None = Query(None, max_length=100), limit: int = Query(100, ge=1, le=300)):
+    return _call(label_service.packages, db, user, warehouse_id=warehouse_id, search=search, limit=limit)
+
+
+@labels.get("/gs1", response_model=Gs1SettingsOut, summary="⚙️ وضعیت صدور SSCC برای سازمان")
+def gs1_settings(db: db_dependency, user: user_dependency):
+    return _call(gs1_service.settings, db, user)
+
+
+@labels.put("/gs1", response_model=Gs1SettingsOut, summary="⚙️ تنظیم پیش‌شمارهٔ رسمی GS1 سازمان")
+def update_gs1_settings(data: Gs1SettingsIn, db: db_dependency, user: user_dependency):
+    return _call(gs1_service.update_settings, db, user, data.company_prefix)
 
 
 @scan.get("/resolve", response_model=ScanResult, summary="🔎 این بارکد/QR چیست؟ (کالا، محل، بسته، سفارش، سند، بچ)")

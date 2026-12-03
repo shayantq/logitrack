@@ -13,7 +13,7 @@ import { BRAND } from "@/brand";
 import { StarInput, Stars } from "@/components/performance/PerformanceUI";
 import { faDate } from "@/lib/format";
 import { Logo, ThemeToggle } from "@/ui/brand";
-import { Button, Spinner, Textarea, cn } from "@/ui/primitives";
+import { Button, Field, Spinner, Textarea, cn } from "@/ui/primitives";
 
 const LABELS = ["", "خیلی بد", "بد", "معمولی", "خوب", "عالی"];
 
@@ -90,8 +90,10 @@ export default function RatePage() {
                   </div>
                 </div>
               )}
-              <Textarea rows={3} maxLength={500} value={comment} onChange={e => setComment(e.target.value)} placeholder="توضیح بیشتر (اختیاری)" data-testid="rate-comment" />
-              {submit.error && <p className="rounded-xl bg-danger-soft px-4 py-2.5 text-sm text-danger">{errorMessage(submit.error)}</p>}
+              <Field label="توضیح بیشتر (اختیاری)" className="text-start">
+                <Textarea rows={3} maxLength={500} value={comment} onChange={e => setComment(e.target.value)} data-testid="rate-comment" />
+              </Field>
+              {submit.error && <p role="alert" className="rounded-xl bg-danger-soft px-4 py-2.5 text-sm text-danger">{errorMessage(submit.error)}</p>}
               <Button size="lg" className="w-full" disabled={!score} loading={submit.isPending} onClick={() => submit.mutate()} data-testid="rate-submit">ثبت نظر</Button>
             </div>
           </div>

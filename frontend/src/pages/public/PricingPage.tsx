@@ -179,7 +179,7 @@ export default function PricingPage() {
     requestAnimationFrame(() => document.getElementById("custom-plan")?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
   return (
-    <InfoLayout title="تعرفه‌ها" testId="pricing-page" eyebrow="تعرفه‌ها" cta={false}
+    <InfoLayout testId="pricing-page" eyebrow="تعرفه‌ها" cta={false}
       heading={PRICING_PUBLISHED ? "یک قیمت ثابت برای کل سازمان" : "پلن‌های پسینه"}
       lead={PRICING_PUBLISHED
         ? `بدون هزینه به ازای هر کاربر. ${fa(TRIAL_DAYS)} روز رایگان امتحان کنید و هر زمان خواستید، پلن را تغییر دهید.`

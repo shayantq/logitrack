@@ -139,6 +139,7 @@ class OrganizationBrief(BaseModel):
 class MeResponse(UserResponse):
     """کاربر جاری به‌همراه سازمانش (برای نمایش نام سازمان در پنل‌ها)."""
     organization: Optional[OrganizationBrief] = None
+    gs1_sample_notice: str | None = None
     # راهنمای تعاملی: {"<شناسه راهنما>": "done" | "skipped"} — راهنمایی که اینجا نیست، بار اول خودکار باز می‌شود
     tour_state: Optional[dict[str, str]] = None
     # مجوزهای ریز فعال این کاربر (app/core/permissions.py) — رابط کاربری دکمه‌ها را با آن نشان/پنهان می‌کند

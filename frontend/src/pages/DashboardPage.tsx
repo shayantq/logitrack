@@ -29,7 +29,7 @@ function greeting() {
   return h < 12 ? "صبح بخیر" : h < 17 ? "روز بخیر" : "عصر بخیر";
 }
 
-/** نمای کلی (نمودارها) زیر مرکز اقدام است و جمع‌شدنش برای هر کاربر در همین مرورگر به یاد می‌ماند */
+/** وضعیت باز یا بستهٔ اطلاعات تکمیلی در همین مرورگر می‌ماند */
 function useOverviewOpen() {
   const [open, setOpen] = useState(() => { try { return localStorage.getItem("dashboard-overview") === "open"; } catch { return false; } });
   useEffect(() => { try { localStorage.setItem("dashboard-overview", open ? "open" : "closed"); } catch { /* */ } }, [open]);
@@ -38,6 +38,7 @@ function useOverviewOpen() {
 
 export default function DashboardPage() {
   const me = useMe();
+  const isWarehouseManager = me.role === "warehouse_manager";
   const [overviewOpen, setOverviewOpen] = useOverviewOpen();
   const stats = useQuery({ queryKey: ["stats"], queryFn: async () => (await unwrap(api.GET("/reports/stats"))) as Stats, refetchInterval: 15_000, enabled: overviewOpen });
   const recent = useQuery({
@@ -53,19 +54,32 @@ export default function DashboardPage() {
 
   return (
     <>
-      <PageHeader eyebrow="نمای کلی" title={`${greeting()}، ${me.full_name || me.username}`} subtitle="کارهای جاری سازمان؛ عملکرد دوره‌ای در بخش پایین صفحه"
-        actions={<><Link className={buttonClass()} to="/app/orders?new=1">ثبت سفارش</Link><Link className={buttonClass("secondary")} to="/app/receipts">دریافت کالا</Link></>} />
-      {me.role === "warehouse_manager" && <WarehouseHome />}
+      <PageHeader eyebrow="خانه" title={`${greeting()}، ${me.full_name || me.username}`}
+        subtitle={isWarehouseManager ? "دریافت، برداشت و ارسال امروز انبار" : "سفارش‌ها و مواردی که نیاز به پیگیری دارند"}
+        actions={<>
+          {isWarehouseManager ? (
+            <Link className={buttonClass()} to="/app/my-tasks" data-testid="open-my-tasks">صف کار من</Link>
+          ) : (
+            <Link className={buttonClass()} to="/app/orders?new=1">ثبت سفارش</Link>
+          )}
+          <Link className={buttonClass("secondary")} to="/app/receipts">دریافت کالا</Link>
+        </>} />
+      {isWarehouseManager && <WarehouseHome />}
       <ActionCenter />
       {me.role === "org_admin" && <BusinessHome />}
 
-      <button type="button" onClick={() => setOverviewOpen(o => !o)} aria-expanded={overviewOpen} data-testid="overview-toggle"
-        className="mb-3 flex w-full items-center justify-between gap-3 text-start">
-        <h2 className="text-base font-bold">نمای کلی</h2>
-        <span className="ms-auto"><UpdatedAt at={stats.dataUpdatedAt} /></span>
-        <ChevronDown className={cn("size-5 text-muted transition-transform duration-200", overviewOpen && "rotate-180")} />
-      </button>
+      <h2 className="mb-3">
+        <button type="button" onClick={() => setOverviewOpen(o => !o)} aria-expanded={overviewOpen}
+          aria-controls="dashboard-details" data-testid="overview-toggle"
+          className="card flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-start hover:border-brand">
+          <span className="flex-1 font-bold">اطلاعات تکمیلی</span>
+          <span className="text-sm font-normal text-muted">آمار کلی و نمودارها</span>
+          <ChevronDown aria-hidden className={cn("size-5 shrink-0 text-muted transition-transform duration-200", overviewOpen && "rotate-180")} />
+        </button>
+      </h2>
+      <div id="dashboard-details" hidden={!overviewOpen}>
       {overviewOpen && <div className="animate-fade">
+      <UpdatedAt at={stats.dataUpdatedAt} className="mb-3" />
       <QueryFeedback error={stats.error} retry={stats.refetch} updatedAt={stats.dataUpdatedAt} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -130,6 +144,7 @@ export default function DashboardPage() {
         </Card>
       </div>
       </div>}
+      </div>
     </>
   );
 }

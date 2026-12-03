@@ -46,7 +46,7 @@ const JOURNEY = [
 
 export default function AboutPage() {
   return (
-    <InfoLayout title="درباره ما" testId="about-page" eyebrow={`درباره ${BRAND.nameFa}`}
+    <InfoLayout testId="about-page" eyebrow={`درباره ${BRAND.nameFa}`}
       heading={<>سفارش، انبار و ناوگان؛<br className="hidden sm:block" /> روی یک مسیر روشن.</>}
       lead={`${BRAND.nameFa} سامانه‌ای ابری برای کسب‌وکارهای ایرانی است که سفارش، موجودی انبار، رانندگان و ارسال را در یک‌جا و به‌صورت شفاف مدیریت می‌کند — از لحظه ثبت سفارش تا ثبت نظر مشتری.`}
       hero={

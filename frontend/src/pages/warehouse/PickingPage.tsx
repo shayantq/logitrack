@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ListChecks, Plus, ScanLine, X } from "lucide-react";
-import { api, errorMessage, newIdempotencyKey, unwrap, type Schemas } from "@/api/client";
+import { api, errorMessage, unwrap, type Schemas } from "@/api/client";
 import { useToast } from "@/components/Toast";
 import { UpdatedAt } from "@/components/UpdatedAt";
 import { PICK_LIST_STATUS, PICK_STRATEGIES } from "@/lib/labels";
@@ -16,6 +16,8 @@ import { promptDialog } from "@/ui/dialogs";
 import { Modal } from "@/ui/overlays";
 import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, PageHeader, SegmentedControl, Select, Table, TableSkeleton, cn, TruncationNotice } from "@/ui/primitives";
 import { LocationSelect, WarehousePicker, scanKeyDown, useInvalidateOperations, useLocations, useWarehouseChoice } from "./shared";
+import { usePickingOutbox } from "./PickingOutboxProvider";
+import { PickingQueuePanel } from "./PickingQueuePanel";
 
 type Line = Schemas["PickLineOut"];
 type Strategy = Schemas["PickListCreate"]["strategy"];
@@ -23,6 +25,7 @@ type Strategy = Schemas["PickListCreate"]["strategy"];
 export default function PickingPage() {
   const toast = useToast();
   const invalidate = useInvalidateOperations();
+  const queue = usePickingOutbox();
   const choice = useWarehouseChoice();
   const warehouseId = choice.value ? Number(choice.value) : null;
   const [status, setStatus] = useState<"active" | "picked" | "canceled">("active");
@@ -45,6 +48,7 @@ export default function PickingPage() {
       <PageHeader eyebrow="انبار" title="پیکینگ"
         subtitle="برداشت سفارش‌ها از قفسه با مسیر محل‌ها و اول‌منقضی، اول‌خروج — هر برداشت با اسکن محل، کالا و بچ."
         actions={<Button icon={<Plus className="size-4" />} disabled={!warehouseId} onClick={() => setCreating(true)} data-testid="pick-new">فهرست برداشت</Button>} />
+      <PickingQueuePanel />
       <Card>
         <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
           <div className="w-64"><WarehousePicker choice={choice} /></div>
@@ -52,7 +56,7 @@ export default function PickingPage() {
           <SegmentedControl value={status} onChange={setStatus} options={[
             { value: "active", label: "باز" }, { value: "picked", label: "برداشت‌شده" }, { value: "canceled", label: "لغوشده" }]} />
         </div>
-        {isLoading ? <TableSkeleton /> : error ? <ErrorState error={error} onRetry={refetch} /> : !lists?.length ? (
+        {isLoading ? <TableSkeleton /> : error && !lists ? <ErrorState error={error} onRetry={refetch} /> : !lists?.length ? (
           <EmptyState icon={<ListChecks className="size-5" />} title="فهرست برداشتی نیست"
             text="از سفارش‌های رزروشده یک فهرست برداشت بسازید." />
         ) : (
@@ -69,7 +73,7 @@ export default function PickingPage() {
                   <td className="whitespace-nowrap tnum">{faNumber(pl.picked_quantity)} / {faNumber(pl.total_quantity)}</td>
                   <td className="font-mono text-xs ltr text-start">{pl.staging_code ?? "—"}</td>
                   <td onClick={e => e.stopPropagation()}>
-                    {pl.status === "open" && <Button size="sm" variant="ghost" icon={<X className="size-3.5" />}
+                    {pl.status === "open" && <Button size="sm" variant="ghost" disabled={queue.entries.some(entry => entry.listId === pl.id)} icon={<X className="size-3.5" />}
                       onClick={() => promptDialog({ title: `لغو ${pl.code}`, label: "دلیل", required: true, minLength: 3, maxLength: 300, danger: true })
                         .then(reason => reason && cancel.mutate({ id: pl.id, reason }))}>لغو</Button>}
                   </td>
@@ -82,7 +86,7 @@ export default function PickingPage() {
         )}
       </Card>
       {creating && warehouseId && <NewPickListModal warehouseId={warehouseId} onClose={() => setCreating(false)} onCreated={setOpenId} />}
-      <PickListModal id={openId} onClose={() => setOpenId(null)} />
+      {openId != null && <PickListModal id={openId} preview={lists?.find(list => list.id === openId)} onClose={() => setOpenId(null)} />}
     </>
   );
 }
@@ -160,15 +164,17 @@ function NewPickListModal({ warehouseId, onClose, onCreated }: { warehouseId: nu
   );
 }
 
-function PickListModal({ id, onClose }: { id: number | null; onClose: () => void }) {
+function PickListModal({ id, preview, onClose }: { id: number; preview?: Schemas["PickListOut"]; onClose: () => void }) {
   const toast = useToast();
   const invalidate = useInvalidateOperations();
-  const [active, setActive] = useState<Line | null>(null);
+  const queue = usePickingOutbox();
+  const [activeId, setActiveId] = useState<number | null>(null);
   const { data: pl } = useQuery({
     queryKey: ["pick-list", id],
-    queryFn: () => unwrap(api.GET("/picking/lists/{pick_list_id}", { params: { path: { pick_list_id: id! } } })),
-    enabled: id != null,
+    queryFn: () => unwrap(api.GET("/picking/lists/{pick_list_id}", { params: { path: { pick_list_id: id } } })),
+    placeholderData: preview,
   });
+  const active = pl?.lines.find(line => line.id === activeId && line.status === "open");
   const short = useMutation({
     mutationFn: (args: { line: Line; reason: string }) => unwrap(api.POST("/picking/lines/{line_id}/short", {
       params: { path: { line_id: args.line.id } }, body: { reason: args.reason } })),
@@ -177,15 +183,18 @@ function PickListModal({ id, onClose }: { id: number | null; onClose: () => void
   });
   return (
     <>
-      <Modal open={id != null} onClose={onClose} size="xl" testId="pick-list-detail"
+      <Modal open onClose={onClose} size="xl" testId="pick-list-detail"
         title={pl ? <span className="flex items-center gap-2"><span className="font-mono ltr">{pl.code}</span><Badge tone={PICK_LIST_STATUS[pl.status]?.tone ?? "muted"} dot>{pl.status_label}</Badge></span> : "فهرست برداشت"}
         description={pl && `${pl.strategy_label} · ${faNumber(pl.picked_quantity)} از ${faNumber(pl.total_quantity)} عدد${pl.staging_code ? ` · آماده‌سازی ${pl.staging_code}` : ""}`}>
+        <PickingQueuePanel listId={id} />
         {!pl ? <div className="h-40 animate-pulse rounded-xl bg-surface-2" /> : (
           <div className="overflow-x-auto">
             <table className="table-base" data-testid="pick-lines">
               <thead><tr><th>#</th><th>محل</th><th>کالا</th><th>بچ / انقضا</th><th>سفارش</th><th>مقدار</th><th className="w-1" /></tr></thead>
               <tbody>
-                {pl.lines.map(line => (
+                {pl.lines.map(line => {
+                  const pending = queue.queuedQuantity(line.id);
+                  return (
                   <tr key={line.id} data-testid="pick-line" data-status={line.status} className={cn(line.status !== "open" && "opacity-60")}>
                     <td className="tnum text-xs text-muted">{faNumber(line.sequence)}</td>
                     <td className="whitespace-nowrap font-mono text-sm font-bold ltr text-start">{line.location_code ?? "بدون محل"}</td>
@@ -193,61 +202,66 @@ function PickListModal({ id, onClose }: { id: number | null; onClose: () => void
                     <td className="font-mono text-xs ltr text-start">{line.lot_number ?? "—"}{line.expiry_date ? ` · ${faDate(line.expiry_date)}` : ""}</td>
                     <td className="whitespace-nowrap font-mono text-xs ltr text-start">{line.order_tracking_code}</td>
                     <td className="whitespace-nowrap tnum">{faNumber(line.picked_quantity)} / {faNumber(line.quantity)}
+                      {pending > 0 && <Badge tone="warning" className="ms-1">{faNumber(pending)} در صف</Badge>}
                       {line.status === "short" && <Badge tone="danger" className="ms-1">کسری</Badge>}</td>
                     <td>
                       {line.status === "open" && (
                         <div className="flex gap-1">
-                          <Button size="sm" icon={<ScanLine className="size-3.5" />} onClick={() => setActive(line)} data-testid="pick-line-scan">برداشت</Button>
-                          <Button size="icon" variant="ghost" aria-label="کسری" data-testid="pick-line-short"
+                          <Button size="sm" icon={<ScanLine className="size-3.5" />} disabled={pending >= line.quantity - line.picked_quantity}
+                            onClick={() => setActiveId(line.id)} data-testid="pick-line-scan">برداشت</Button>
+                          <Button size="icon" variant="ghost" aria-label="کسری" disabled={pending > 0} data-testid="pick-line-short"
                             onClick={() => promptDialog({ title: "کمبود در محل", label: "شرح (مثلاً قفسه خالی بود)", required: true, minLength: 3, maxLength: 300 })
                               .then(reason => reason && short.mutate({ line, reason }))}><AlertTriangle className="size-4" /></Button>
                         </div>
                       )}
                     </td>
                   </tr>
-                ))}
+                ); })}
               </tbody>
             </table>
           </div>
         )}
       </Modal>
-      <PickScanModal line={active} warehouseCode={pl?.warehouse_code ?? ""} onClose={() => setActive(null)} />
+      {active && pl && <PickScanModal key={active.id} line={active} list={pl} onClose={() => setActiveId(null)} />}
     </>
   );
 }
 
-function PickScanModal({ line, warehouseCode, onClose }: { line: Line | null; warehouseCode: string; onClose: () => void }) {
+function PickScanModal({ line, list, onClose }: { line: Line; list: Schemas["PickListOut"]; onClose: () => void }) {
   const toast = useToast();
-  const invalidate = useInvalidateOperations();
-  const [scans, setScans] = useState({ source: "", product: "", lot: "", quantity: "" });
-  const [key, setKey] = useState(newIdempotencyKey);
+  const queue = usePickingOutbox();
+  const remaining = line.quantity - line.picked_quantity;
+  const available = Math.max(0, remaining - queue.queuedQuantity(line.id));
+  const [scans, setScans] = useState({ source: "", product: "", lot: "", quantity: String(available) });
+  const saving = useRef(false);
   const refs = { source: useRef<HTMLInputElement>(null), product: useRef<HTMLInputElement>(null), lot: useRef<HTMLInputElement>(null),
     quantity: useRef<HTMLInputElement>(null) };
   useEffect(() => {
-    if (line) {
-      setScans({ source: "", product: "", lot: "", quantity: String(line.quantity - line.picked_quantity) });
-      // اسکنر بارکد سریع است: اگر کاربر در همین فاصله به فیلد بعدی رفته، فوکوس از زیر دستش کشیده نشود
-      setTimeout(() => {
-        const moved = [refs.product, refs.lot, refs.quantity].some(r => r.current && r.current === document.activeElement);
-        if (!moved) refs.source.current?.focus();
-      }, 50);
-    }
-  }, [line?.id]);
+    const timer = window.setTimeout(() => {
+      const moved = [refs.product, refs.lot, refs.quantity].some(r => r.current && r.current === document.activeElement);
+      if (!moved) refs.source.current?.focus();
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, []);
   const set = (k: keyof typeof scans) => (e: { target: { value: string } }) => setScans(s => ({ ...s, [k]: e.target.value }));
   const run = useMutation({
-    mutationFn: () => unwrap(api.POST("/picking/lines/{line_id}/pick", {
-      params: { path: { line_id: line!.id }, header: { "Idempotency-Key": key } },
-      body: { source_scan: scans.source, product_scan: scans.product, lot_scan: scans.lot || null, quantity: Number(scans.quantity) } })),
-    onSuccess: () => { toast.success("برداشت ثبت شد."); invalidate(); setKey(newIdempotencyKey()); onClose(); },
-    onError: e => { toast.error(errorMessage(e)); setKey(newIdempotencyKey()); },
+    networkMode: "always",
+    mutationFn: () => queue.enqueue({ lineId: line.id, listId: list.id, listCode: list.code, productCode: line.product_sku,
+      body: { source_scan: scans.source, product_scan: scans.product, lot_scan: scans.lot || null, quantity: Number(scans.quantity) } }, remaining),
+    onSuccess: onClose,
+    onError: e => toast.error(errorMessage(e)),
+    onSettled: () => { saving.current = false; },
   });
-  if (!line) return null;
+  const close = () => { if (!saving.current) onClose(); };
   return (
-    <Modal open onClose={onClose} title={`برداشت از ${line.location_code ?? "بدون محل"}`} testId="pick-scan-modal"
+    <Modal open onClose={close} title={`برداشت از ${line.location_code ?? "بدون محل"}`} testId="pick-scan-modal"
       description={`${line.product_name} (${line.product_sku}) — سفارش ${line.order_tracking_code}`}
-      footer={<><Button variant="secondary" onClick={onClose}>انصراف</Button><Button type="submit" form="pick-scan-form" loading={run.isPending} data-testid="pick-confirm">تأیید برداشت</Button></>}>
-      <form id="pick-scan-form" className="space-y-4" onSubmit={(e: FormEvent) => { e.preventDefault(); run.mutate(); }}>
-        <Field label="۱. اسکن محل" hint={line.location_code ? `محل ${line.location_code}` : `بدون محل: کد انبار (${warehouseCode})`}>
+      footer={<><Button variant="secondary" onClick={close}>انصراف</Button><Button type="submit" form="pick-scan-form" disabled={!available} loading={run.isPending} data-testid="pick-confirm">تأیید برداشت</Button></>}>
+      <form id="pick-scan-form" className="space-y-4" onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        if (!saving.current && available > 0) { saving.current = true; run.mutate(); }
+      }}>
+        <Field label="۱. اسکن محل" hint={line.location_code ? `محل ${line.location_code}` : `کد انبار (${list.warehouse_code})`}>
           <Input ref={refs.source} required className="ltr font-mono" autoComplete="off" value={scans.source} onChange={set("source")}
             onKeyDown={scanKeyDown(() => refs.product.current?.focus())} data-testid="pick-scan-source" />
         </Field>
@@ -261,8 +275,8 @@ function PickScanModal({ line, warehouseCode, onClose }: { line: Line | null; wa
               onKeyDown={scanKeyDown(() => refs.quantity.current?.focus())} />
           </Field>
         )}
-        <Field label="۳. تعداد" hint={`حداکثر ${faNumber(line.quantity - line.picked_quantity)}`}>
-          <Input ref={refs.quantity} type="number" min={1} max={line.quantity - line.picked_quantity} required value={scans.quantity} onChange={set("quantity")} data-testid="pick-scan-qty" />
+        <Field label="۳. تعداد" hint={`حداکثر ${faNumber(available)}`}>
+          <Input ref={refs.quantity} type="number" min={1} max={available} required value={scans.quantity} onChange={set("quantity")} data-testid="pick-scan-qty" />
         </Field>
       </form>
     </Modal>

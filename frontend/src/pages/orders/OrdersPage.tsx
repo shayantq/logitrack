@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileSpreadsheet, FileText, PackageSearch, Plus, Truck, X, Zap } from "lucide-react";
@@ -16,20 +16,44 @@ import { UpdatedAt } from "@/components/UpdatedAt";
 import { hasOrderDraft, OrderFormModal } from "./OrderFormModal";
 import { OrderSearch, useOrderFilters } from "./OrderSearch";
 import { OrderDetailModal } from "./OrderDetailModal";
+import { OrderMobileList, OrderMobileSkeleton } from "./OrderMobileList";
 import { useDeepLink } from "@/hooks/useDeepLink";
 
-type OrderSort = "tracking_code" | "destination_city" | "delivery_window_start" | "status";
+const ORDER_SORTS = [
+  { key: "tracking_code", label: "کد پیگیری" },
+  { key: "destination_city", label: "مقصد" },
+  { key: "delivery_window_start", label: "شروع بازهٔ تحویل" },
+  { key: "status", label: "وضعیت" },
+] as const;
+type OrderSort = (typeof ORDER_SORTS)[number]["key"];
+const DESKTOP_QUERY = "(min-width: 48rem)";
+
+function isOrderSort(key?: string | null): key is OrderSort {
+  return ORDER_SORTS.some(option => option.key === key);
+}
+
+function readTableLayout() {
+  return window.matchMedia(DESKTOP_QUERY).matches;
+}
+
+function watchTableLayout(notify: () => void) {
+  const media = window.matchMedia(DESKTOP_QUERY);
+  media.addEventListener("change", notify);
+  return () => media.removeEventListener("change", notify);
+}
 
 export default function OrdersPage() {
   const me = useMe();
   const toast = useToast();
+  const tableLayout = useSyncExternalStore(watchTableLayout, readTableLayout);
+  const canCreateOrder = me.role === "org_admin" || me.role === "warehouse_manager";
   const [filters, setFilters] = useOrderFilters();
   const [params, setParams] = useSearchParams();
   const rawPage = Number(params.get("page") || 1);
   const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
   const pageSize = [25, 50, 100, 200].includes(Number(params.get("page_size"))) ? Number(params.get("page_size")) : 50;
-  const sortKey = params.get("sort") as OrderSort | null;
-  const sort: SortState<OrderSort> = sortKey && ["tracking_code", "destination_city", "delivery_window_start", "status"].includes(sortKey)
+  const sortKey = params.get("sort");
+  const sort: SortState<OrderSort> = isOrderSort(sortKey)
     ? { key: sortKey, dir: params.get("direction") === "asc" ? "asc" : "desc" } : null;
   const updatePage = (changes: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
@@ -37,7 +61,7 @@ export default function OrdersPage() {
     setParams(next);
   };
   const setSort = (next: SortState<OrderSort>) => updatePage({ sort: next?.key ?? null, direction: next?.dir ?? null, page: null });
-  const [formOpen, setFormOpen] = useState(() => hasOrderDraft(me.id));
+  const [formOpen, setFormOpen] = useState(() => canCreateOrder && hasOrderDraft(me.id));
   const [detailId, setDetailId] = useState<number | null>(null);
   const queryClient = useQueryClient();
   // انتخاب چندتایی برای عملیات گروهی (با تغییر فیلتر پاک می‌شود)
@@ -47,11 +71,11 @@ export default function OrdersPage() {
   useEffect(() => setSelected(new Set()), [filterKey]);
   useEffect(() => {
     if (params.get("new") !== "1") return;
-    setFormOpen(true);
+    if (canCreateOrder) setFormOpen(true);
     const next = new URLSearchParams(params);
     next.delete("new");
     setParams(next, { replace: true });
-  }, [params, setParams]);
+  }, [canCreateOrder, params, setParams]);
   // از اعلان (سفارش ناموفق/منقضی): جزئیات همان سفارش باز می‌شود
   const flash = useDeepLink("order", { onHit: setDetailId });
   const exporter = useAsyncExport(toast.error, () => toast.success("گزارش آماده و دانلود شد."));
@@ -86,8 +110,9 @@ export default function OrdersPage() {
   const toggle = (id: number) => setSelected(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else if (next.size < 200) next.add(id); return next; });
   const allChecked = !!orders?.length && orders.every(o => selected.has(o.id));
   const toggleAll = () => setSelected(allChecked ? new Set() : new Set((orders ?? []).slice(0, 200).map(o => o.id)));
-  useEffect(() => { if (headerCheckbox.current) headerCheckbox.current.indeterminate = selected.size > 0 && !allChecked; }, [selected, allChecked]);
+  useEffect(() => { if (headerCheckbox.current) headerCheckbox.current.indeterminate = selected.size > 0 && !allChecked; }, [selected, allChecked, tableLayout]);
   const label = `${faNumber(ids.length)} سفارش`;
+  const selectPage = { ref: headerCheckbox, type: "checkbox", checked: allChecked, disabled: !selectionReady, onChange: toggleAll, "data-testid": "orders-select-all" } as const;
 
   return (
     <>
@@ -98,7 +123,7 @@ export default function OrdersPage() {
             onClick={() => exporter.run("/reports/export/orders/excel", "پسینه_Orders.xlsx")}>اکسل</Button>
           <Button variant="secondary" size="sm" loading={exporter.running === "/reports/export/orders/pdf"} icon={<FileText className="size-4" />}
             onClick={() => exporter.run("/reports/export/orders/pdf", "پسینه_Orders.pdf")}>PDF</Button>
-          <Button icon={<Plus className="size-4" />} onClick={() => setFormOpen(true)} data-testid="new-order">ثبت سفارش</Button>
+          {canCreateOrder && <Button icon={<Plus className="size-4" />} onClick={() => setFormOpen(true)} data-testid="new-order">ثبت سفارش</Button>}
         </>} />
 
       <div className="mb-2 flex justify-end"><UpdatedAt at={dataUpdatedAt} /></div>
@@ -123,15 +148,15 @@ export default function OrdersPage() {
         {orders && <div role="status" className="px-4 pt-3 text-xs text-muted" data-testid="orders-count">{faNumber(total)} سفارش{isFetching ? " · در حال به‌روزرسانی…" : ""}</div>}
         {orders && <QueryFeedback error={error} retry={refetch} updatedAt={dataUpdatedAt} />}
 
-        {isPending ? <TableSkeleton /> : !orders ? <ErrorState error={error} onRetry={refetch} /> : orders.length === 0 ? (
+        {isPending ? (tableLayout ? <TableSkeleton /> : <OrderMobileSkeleton />) : !orders ? <ErrorState error={error} onRetry={refetch} /> : orders.length === 0 ? (
           <EmptyState icon={<PackageSearch className="size-5" />} title={Object.keys(filters).length ? "سفارشی با این فیلترها یافت نشد" : "هنوز سفارشی ثبت نشده"}
-            action={Object.keys(filters).length ? <Button variant="secondary" onClick={() => setFilters({})}>پاک کردن فیلترها</Button> : <Button onClick={() => setFormOpen(true)}>ثبت اولین سفارش</Button>} />
-        ) : (
-          <>
+            action={Object.keys(filters).length ? <Button variant="secondary" onClick={() => setFilters({})}>پاک کردن فیلترها</Button>
+              : canCreateOrder ? <Button onClick={() => setFormOpen(true)}>ثبت اولین سفارش</Button> : undefined} />
+        ) : tableLayout ? (
           <Table testId="orders-table">
-            <thead><tr><th aria-sort={sort?.key === "tracking_code" ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}><span className="inline-flex items-center gap-3"><input ref={headerCheckbox} type="checkbox" checked={allChecked} disabled={!selectionReady} onChange={toggleAll} aria-label="انتخاب ردیف‌های این صفحه" data-testid="orders-select-all" className="size-4 accent-[var(--brand)]" /><button type="button" onClick={() => setSort(sort?.key === "tracking_code" ? (sort.dir === "asc" ? { key: "tracking_code", dir: "desc" } : null) : { key: "tracking_code", dir: "asc" })} data-testid="sort-tracking_code">کد پیگیری</button></span></th><th>مشتری</th><th>اقلام</th><SortHeader label="مقصد" column="destination_city" sort={sort} onSort={setSort} /><SortHeader label="زمان تحویل" column="delivery_window_start" sort={sort} onSort={setSort} /><SortHeader label="وضعیت" column="status" sort={sort} onSort={setSort} /></tr></thead>
+            <thead><tr><th aria-sort={sort?.key === "tracking_code" ? (sort.dir === "asc" ? "ascending" : "descending") : "none"}><span className="inline-flex items-center gap-3"><input {...selectPage} aria-label="انتخاب ردیف‌های این صفحه" className="size-4 accent-[var(--brand)]" /><button type="button" onClick={() => setSort(sort?.key === "tracking_code" ? (sort.dir === "asc" ? { key: "tracking_code", dir: "desc" } : null) : { key: "tracking_code", dir: "asc" })} data-testid="sort-tracking_code">کد پیگیری</button></span></th><th>مشتری</th><th>اقلام</th><SortHeader label="مقصد" column="destination_city" sort={sort} onSort={setSort} /><SortHeader label="زمان تحویل" column="delivery_window_start" sort={sort} onSort={setSort} /><SortHeader label="وضعیت" column="status" sort={sort} onSort={setSort} /></tr></thead>
             <tbody>
-              {orders!.map(o => (
+              {orders.map(o => (
                 <tr key={o.id} className={cn("clickable", flash === o.id && "focus-flash", selected.has(o.id) && "bg-brand-soft/30")} data-focus={`order-${o.id}`} onClick={() => setDetailId(o.id)}>
                   <td className="whitespace-nowrap">
                     {/* انتخاب برای عملیات گروهی؛ کلیک روی آن جزئیات را باز نمی‌کند */}
@@ -149,6 +174,26 @@ export default function OrdersPage() {
               ))}
             </tbody>
           </Table>
+        ) : (
+          <>
+            <div className="grid items-center gap-2 px-3 pt-3 min-[360px]:grid-cols-2">
+              <Select aria-label="مرتب‌سازی سفارش‌ها" data-testid="orders-mobile-sort" value={sort ? `${sort.key}:${sort.dir}` : ""}
+                onChange={e => {
+                  const [key, dir] = e.target.value.split(":");
+                  setSort(isOrderSort(key) && (dir === "asc" || dir === "desc") ? { key, dir } : null);
+                }}>
+                <option value="">ترتیب پیش‌فرض</option>
+                {ORDER_SORTS.flatMap(({ key, label: title }) => [
+                  <option key={`${key}:asc`} value={`${key}:asc`}>{title}، صعودی</option>,
+                  <option key={`${key}:desc`} value={`${key}:desc`}>{title}، نزولی</option>,
+                ])}
+              </Select>
+              <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm text-text-2 has-disabled:cursor-default">
+                <input {...selectPage} className="size-5 shrink-0 accent-[var(--brand)]" />
+                <span>انتخاب همهٔ این صفحه</span>
+              </label>
+            </div>
+            <OrderMobileList orders={orders} selected={selected} selectionReady={selectionReady} flash={flash} onSelect={toggle} onOpen={setDetailId} />
           </>
         )}
         {orders && total > 0 && <nav aria-label="صفحه‌های سفارش‌ها" className="flex flex-wrap items-center gap-3 border-t border-border px-5 py-3" data-testid="orders-pagination">
@@ -157,18 +202,18 @@ export default function OrdersPage() {
             {[25, 50, 100, 200].map(size => <option key={size} value={size}>{faNumber(size)} در صفحه</option>)}
           </Select>
           <div className="ms-auto flex items-center gap-2">
-            <Button variant="secondary" size="sm" disabled={page <= 1 || isFetching} onClick={() => updatePage({ page: String(page - 1) })}>صفحه قبل</Button>
+            <Button variant="secondary" size="sm" className="max-md:min-h-11" disabled={page <= 1 || isFetching} onClick={() => updatePage({ page: String(page - 1) })}>صفحه قبل</Button>
             <span className="text-xs">صفحه {faNumber(page)} از {faNumber(pageCount)}</span>
-            <Button variant="secondary" size="sm" disabled={page >= pageCount || isFetching} onClick={() => updatePage({ page: String(page + 1) })}>صفحه بعد</Button>
+            <Button variant="secondary" size="sm" className="max-md:min-h-11" disabled={page >= pageCount || isFetching} onClick={() => updatePage({ page: String(page + 1) })}>صفحه بعد</Button>
           </div>
         </nav>}
         <div className="flex flex-wrap justify-between gap-2 border-t border-border px-5 py-3 text-xs text-muted">
-          <span>برای جزئیات، تاریخچه و تغییر وضعیت روی هر سفارش کلیک کنید.</span>
+          {tableLayout && <span>برای جزئیات، تاریخچه و تغییر وضعیت روی هر سفارش کلیک کنید.</span>}
           <span className="inline-flex items-center gap-1.5"><span className={`size-1.5 rounded-full bg-success ${isFetching ? "live-dot" : ""}`} />به‌روزرسانی خودکار هر ۱۵ ثانیه</span>
         </div>
       </Card>
 
-      <OrderFormModal open={formOpen} onClose={() => setFormOpen(false)} />
+      {canCreateOrder && <OrderFormModal open={formOpen} onClose={() => setFormOpen(false)} mobile={!tableLayout} />}
       <OrderDetailModal orderId={detailId} onClose={() => setDetailId(null)} />
       <BulkActionModal request={bulk} onClose={() => setBulk(null)} onDone={() => {
         setSelected(new Set());
