@@ -98,7 +98,15 @@ async function openPanelLink(page, label) {
   const groupId = await link.evaluate(el => el.closest("[data-group]").dataset.group);
   const group = nav.locator(`[data-group="${groupId}"]`);
   if ((await group.getAttribute("data-open")) === "false") await group.locator("button[aria-expanded=false]").click();
+  // Opening one group can move links in another group while the sidebar scrolls.
+  await nav.evaluate(async el => {
+    const transitions = el.getAnimations({ subtree: true }).filter(animation => animation.transitionProperty === "grid-template-rows");
+    await Promise.allSettled(transitions.map(animation => animation.finished));
+  });
+  const destination = new URL(await link.getAttribute("href"), BASE);
+  await link.scrollIntoViewIfNeeded();
   await link.click();
+  await page.waitForURL(url => url.pathname === destination.pathname, { timeout: 10000 });
 }
 
 /**
@@ -1678,6 +1686,7 @@ await session("wms-control", "qazvin_admin", "admin123", async page => {
   await page.click("[data-testid=scan-submit]");
   await page.waitForSelector("[data-testid=scan-result][data-kind=product]");
   await page.waitForURL(/\/app\/stock-card\?product=/, { timeout: 10000 });
+  await page.getByTestId("scan-modal").waitFor({ state: "detached" });
   check("wms-control", "global scan resolves a product barcode and opens its stock card", true);
 
   await openPanelLink(page, "آمادگی راه‌اندازی");
@@ -1931,20 +1940,25 @@ await session("info-pages", null, null, async page => {
 
   // نام بزرگ پانویس: قبل از انتها نیمه‌پر و در انتها کامل
   await page.goto(`${BASE}/`);
-  await page.waitForSelector("[data-testid=landing]");
-  const max = await page.evaluate(() => document.documentElement.scrollHeight - innerHeight);
-  const progress = () => page.getAttribute("[data-testid=footer-wordmark]", "data-progress").then(Number);
-  await page.evaluate(y => window.scrollTo({ top: y, behavior: "instant" }), max - 120);
-  await waitForPageCondition(page, () => Number(document.querySelector("[data-testid=footer-wordmark]").dataset.progress) > 0, null, { timeout: 8000 }).catch(() => {});
-  const mid = await progress();
-  const rtlCentered = await page.locator("[data-testid=footer-wordmark]").evaluate(el => {
+  await page.getByTestId("footer-wordmark").waitFor();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const sampleFooter = (offset, acceptsProgress) => waitForPageCondition(page, distance => {
+    const top = document.documentElement.scrollHeight - innerHeight - distance;
+    // Font loading and scroll-triggered sections can shift the bottom after initial render.
+    if (Math.abs(scrollY - top) > 2) {
+      window.scrollTo({ top, behavior: "instant" });
+      return null;
+    }
+    const el = document.querySelector("[data-testid=footer-wordmark]");
     const box = el.getBoundingClientRect();
-    return /^inset\(0px 0px 0px [\d.]+%\)$/.test(el.style.clipPath) && Math.abs(box.left + box.width / 2 - innerWidth / 2) < 1;
-  });
-  await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
-  await waitForPageCondition(page, () => document.querySelector("[data-testid=footer-wordmark]").dataset.progress === "1.00", null, { timeout: 8000 }).catch(() => {});
-  const end = await progress();
-  check("info", "centered footer wordmark fills right to left", rtlCentered && mid > 0.2 && mid < 0.95 && end === 1, `${mid} → ${end}`);
+    return {
+      progress: Number(el.dataset.progress),
+      rtlCentered: /^inset\(0px 0px 0px [\d.]+%\)$/.test(el.style.clipPath) && Math.abs(box.left + box.width / 2 - innerWidth / 2) < 1,
+    };
+  }, offset, { timeout: 8000, accepts: result => result !== null && acceptsProgress(result.progress) });
+  const mid = await sampleFooter(120, progress => progress > 0.2 && progress < 0.95);
+  const end = await sampleFooter(0, progress => progress === 1);
+  check("info", "centered footer wordmark fills right to left", mid.rtlCentered && end.rtlCentered, `${mid.progress} → ${end.progress}`);
 }, { viewport: { width: 1280, height: 800 } });
 
 // هیچ صفحه عمومی روی موبایل اسکرول افقی نداشته باشد

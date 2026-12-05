@@ -5,8 +5,10 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from app import db_roles
+from app.services import readiness_service
 from tests.integration.conftest import TEST_DATABASE_URL
 
 ROLE = "pasineh_test_app"
@@ -50,16 +52,18 @@ def test_runtime_role_has_row_access_only(runtime_engine):
         conn.execute(text("SELECT count(*) FROM organizations")).scalar()
 
 
-def test_only_migration_owner_can_change_revision_history(runtime_engine):
+def test_revision_history_permissions_do_not_abort_readiness_checks(runtime_engine):
     admin = create_engine(_psycopg(TEST_DATABASE_URL))
     try:
         with admin.begin() as conn:
             conn.execute(text("CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)"))
-        db_roles.grant(TEST_DATABASE_URL, ROLE)
-        with runtime_engine.connect() as conn:
-            assert not conn.execute(text("SELECT has_table_privilege(current_user, 'alembic_version', 'UPDATE')")).scalar()
-        with admin.begin() as conn:
             conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('test_revision')"))
+        db_roles.grant(TEST_DATABASE_URL, ROLE)
+        with Session(runtime_engine) as db:
+            assert db.scalar(text("SELECT has_table_privilege('alembic_version', 'SELECT')")) is False
+            assert db.scalar(text("SELECT has_table_privilege('alembic_version', 'UPDATE')")) is False
+            assert readiness_service._schema(db)["status"] == "warn"
+            assert db.scalar(text("SELECT count(*) FROM organizations")) >= 0
     finally:
         with admin.begin() as conn:
             conn.execute(text("DROP TABLE IF EXISTS alembic_version"))

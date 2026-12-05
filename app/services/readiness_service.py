@@ -47,7 +47,9 @@ def _schema(db: Session) -> dict:
         from alembic.script import ScriptDirectory
         root = Path(__file__).resolve().parents[2]
         head = ScriptDirectory.from_config(Config(str(root / "alembic.ini"))).get_current_head()
-        current = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        # A restricted runtime role cannot read Alembic's table. Keep that failure inside the savepoint.
+        with db.begin_nested():
+            current = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
     except Exception:
         return _check("schema", "زیرساخت", "نسخه دیتابیس", "warn", "نسخه دیتابیس در این محیط قابل بررسی نیست.")
     if current == head:
