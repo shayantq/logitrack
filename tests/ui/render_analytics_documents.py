@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -50,4 +51,7 @@ def render(index_html: str) -> dict:
 
 
 if __name__ == "__main__":
-    print(json.dumps(render(sys.stdin.buffer.read().decode("utf-8"))))
+    # Keep FastAPI's request logs visible without mixing them into the JSON fixture.
+    with redirect_stdout(sys.stderr):
+        documents = render(sys.stdin.buffer.read().decode("utf-8"))
+    print(json.dumps(documents))
