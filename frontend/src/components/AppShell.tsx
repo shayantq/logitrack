@@ -99,7 +99,7 @@ export function AppShell() {
   return shell;
 }
 
-function PanelPage({ navigationKey }: { navigationKey: string }) {
+function PanelPage() {
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const heading = root.current?.querySelector<HTMLElement>("h1");
@@ -108,7 +108,7 @@ function PanelPage({ navigationKey }: { navigationKey: string }) {
     const target = heading ?? document.getElementById("app-main");
     target?.setAttribute("tabindex", "-1");
     target?.focus({ preventScroll: true });
-  }, [navigationKey]);
+  }, []);
   return <div ref={root} className="stagger"><Outlet /></div>;
 }
 
@@ -226,8 +226,8 @@ function Shell() {
               حساب سازمان تعلیق است: کار تازه ثبت نمی‌شود، ولی سفرها و برگشت‌های در جریان را می‌توانید تمام کنید. برای رفع تعلیق با پشتیبانی پسینه تماس بگیرید.
             </p>
           )}
-          <Suspense fallback={<PageSkeleton pathname={location.pathname} />}>
-            <PanelPage key={pageKey(location.pathname)} navigationKey={pageKey(location.pathname)} />
+          <Suspense key={pageKey(location.pathname)} fallback={<PageSkeleton pathname={location.pathname} />}>
+            <PanelPage />
           </Suspense>
         </main>
       </div>
