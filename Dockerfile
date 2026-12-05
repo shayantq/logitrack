@@ -23,7 +23,8 @@ RUN pip install -r requirements.txt && pip uninstall -y pip
 
 # اصلاحات امنیتی تازهٔ بسته‌های پایه از مخازن رسمی Debian دریافت می‌شوند.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade zlib1g apt libzstd1 \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        zlib1g apt libzstd1 libssl3t64 openssl openssl-provider-legacy \
     && rm -rf /var/lib/apt/lists/*
 
 # اجرای برنامه با کاربر غیر root
