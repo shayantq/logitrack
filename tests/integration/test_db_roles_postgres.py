@@ -2,6 +2,8 @@
 import secrets
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
@@ -52,18 +54,29 @@ def test_runtime_role_has_row_access_only(runtime_engine):
         conn.execute(text("SELECT count(*) FROM organizations")).scalar()
 
 
-def test_revision_history_permissions_do_not_abort_readiness_checks(runtime_engine):
+def test_readiness_checks_survive_an_unavailable_revision(runtime_engine):
+    with Session(runtime_engine) as db:
+        assert readiness_service._schema(db)["status"] == "warn"
+        assert db.scalar(text("SELECT 1")) == 1
+
+
+def test_runtime_role_can_only_read_the_revision_number(runtime_engine):
+    revision = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
     admin = create_engine(_psycopg(TEST_DATABASE_URL))
     try:
         with admin.begin() as conn:
             conn.execute(text("CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)"))
-            conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('test_revision')"))
+            conn.execute(text("INSERT INTO alembic_version (version_num) VALUES (:revision)"), {"revision": revision})
         db_roles.grant(TEST_DATABASE_URL, ROLE)
         with Session(runtime_engine) as db:
-            assert db.scalar(text("SELECT has_table_privilege('alembic_version', 'SELECT')")) is False
-            assert db.scalar(text("SELECT has_table_privilege('alembic_version', 'UPDATE')")) is False
-            assert readiness_service._schema(db)["status"] == "warn"
-            assert db.scalar(text("SELECT count(*) FROM organizations")) >= 0
+            assert db.scalar(text("SELECT has_table_privilege('alembic_version', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')")) is False
+            assert db.scalar(text("SELECT has_column_privilege('alembic_version', 'version_num', 'SELECT')")) is True
+            assert db.scalar(text("SELECT has_column_privilege('alembic_version', 'version_num', 'INSERT, UPDATE')")) is False
+            assert readiness_service._schema(db)["status"] == "pass"
+        with admin.begin() as conn:
+            conn.execute(text("UPDATE alembic_version SET version_num = 'test_previous_revision'"))
+        with Session(runtime_engine) as db:
+            assert readiness_service._schema(db)["status"] == "fail"
     finally:
         with admin.begin() as conn:
             conn.execute(text("DROP TABLE IF EXISTS alembic_version"))

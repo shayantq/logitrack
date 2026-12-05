@@ -87,7 +87,9 @@ def grant(admin_url: str, role: str) -> None:
                 object_type = "SEQUENCE" if kind == "S" else "TABLE"
                 privileges = "USAGE" if kind == "S" else DML
                 conn.exec_driver_sql(f"REVOKE ALL PRIVILEGES ON {object_type} {relation} FROM {r}")
-                if name not in ("alembic_version", "demo_meta"):
+                if name == "alembic_version":
+                    conn.exec_driver_sql(f"GRANT SELECT (version_num) ON TABLE {relation} TO {r}")
+                elif name != "demo_meta":
                     conn.exec_driver_sql(f"GRANT {privileges} ON {object_type} {relation} TO {r}")
     finally:
         engine.dispose()
