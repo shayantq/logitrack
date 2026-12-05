@@ -12,6 +12,8 @@ import logging
 import re
 from pathlib import Path
 
+from app.core.site_metadata import SITE_ORIGIN
+
 # رمزها، کدها و توکن لینک‌ها نباید در هیچ کشی بمانند
 NO_STORE_PREFIXES = (
     "/auth", "/demo", "/public/tickets", "/users/me/password",
@@ -24,6 +26,18 @@ PERMISSIONS_POLICY = "camera=(self), microphone=(self), geolocation=(self), paym
 
 DEVELOPMENT_DOCS_PATHS = frozenset(("/docs", "/docs/oauth2-redirect", "/redoc"))
 _SCRIPT = re.compile(r"<script>(.*?)</script>", re.S)
+GA_DOCUMENT = "pasineh.ga_document"
+GA_REFERRER_POLICY = "strict-origin"
+_GOOGLE_TAG = "https://www.googletagmanager.com"
+_GA_COLLECTORS = "https://www.google-analytics.com https://region1.google-analytics.com"
+_GA_CSP_SOURCES = {
+    "script-src": _GOOGLE_TAG,
+    "img-src": _GA_COLLECTORS,
+}
+_MARKETING_CONNECT = (
+    f"{SITE_ORIGIN}/organization-requests/form-options {SITE_ORIGIN}/auth/logout "
+    f"{_GA_COLLECTORS} {_GOOGLE_TAG}"
+)
 
 
 def build_csp(index_html: Path) -> str:
@@ -54,10 +68,17 @@ class SecurityHeadersMiddleware:
     def __init__(self, app, csp: str, *, development_docs: bool = False):
         self.app = app
         self.csp = csp.encode()
+        directives = dict(directive.split(" ", 1) for directive in csp.split("; "))
+        for directive, origins in _GA_CSP_SOURCES.items():
+            directives[directive] = f"{directives[directive]} {origins}"
+        # A consented marketing document can read the public form options and finish an existing logout.
+        directives["connect-src"] = _MARKETING_CONNECT
+        directives["frame-src"] = "'none'"
+        directives["worker-src"] = "'none'"
+        self.marketing_csp = "; ".join(f"{name} {value}" for name, value in directives.items()).encode()
         self.development_docs = development_docs
         self.static = [
             (b"x-content-type-options", b"nosniff"),
-            (b"referrer-policy", b"strict-origin-when-cross-origin"),
             (b"x-frame-options", b"DENY"),
             (b"permissions-policy", PERMISSIONS_POLICY.encode()),
         ]
@@ -78,7 +99,10 @@ class SecurityHeadersMiddleware:
                 headers = [(k, v) for k, v in message.get("headers", [])
                            if not (no_store and k.lower() == b"cache-control")]
                 headers += self.static
-                headers.append((csp_header, self.csp))
+                document = scope.get(GA_DOCUMENT)
+                policy = GA_REFERRER_POLICY if document else "strict-origin-when-cross-origin"
+                headers.append((b"referrer-policy", policy.encode()))
+                headers.append((csp_header, self.marketing_csp if document == "marketing" else self.csp))
                 if no_store:
                     headers.append((b"cache-control", b"no-store"))
                 message["headers"] = headers

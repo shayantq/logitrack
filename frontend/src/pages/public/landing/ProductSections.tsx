@@ -246,7 +246,7 @@ export function TrustSection() {
 }
 
 // ------------------------------------------------------------------ [06] پرسش‌ها
-const FAQ = LANDING_FAQ_IDS.map(id => ALL_FAQ.find(f => f.id === id)!).map(f => [f.q, f.a] as const);
+const FAQ = LANDING_FAQ_IDS.map(id => ALL_FAQ.find(f => f.id === id)!);
 
 export function FaqSection() {
   return (
@@ -259,10 +259,10 @@ export function FaqSection() {
           <Link to="/faq" className={buttonClass("secondary", "lg", "mt-8")} data-testid="landing-faq-all">همه پرسش‌ها<ArrowLeft className="size-4" /></Link>
         </div>
         <Accordion.Root type="single" collapsible className="divide-y divide-border border-y border-border" dir="rtl">
-          {FAQ.map(([q, a], i) => (
-            <Accordion.Item key={q} value={`q${i}`}>
+          {FAQ.map(({ id, q, a }, i) => (
+            <Accordion.Item key={id} value={id}>
               <Accordion.Header>
-                <Accordion.Trigger className="group flex w-full items-center gap-4 py-5 text-right text-lg font-bold transition hover:text-brand">
+                <Accordion.Trigger data-ga-faq={id} className="group flex w-full items-center gap-4 py-5 text-right text-lg font-bold transition hover:text-brand">
                   <span className="font-mono text-xs text-muted">0{i + 1}</span>
                   <span className="flex-1">{q}</span>
                   <ChevronDown className="size-5 shrink-0 text-muted transition-transform duration-300 group-data-[state=open]:rotate-180" />

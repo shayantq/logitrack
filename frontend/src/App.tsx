@@ -129,7 +129,7 @@ function ScrollManager() {
   const { pathname, hash } = useLocation();
   useLayoutEffect(() => {
     if (hash) {
-      const target = document.querySelector(hash);
+      const target = document.getElementById(hash.slice(1));
       if (target) { target.scrollIntoView(); return; }
     }
     const toTop = () => window.scrollTo({ top: 0, left: 0, behavior: "instant" as ScrollBehavior });

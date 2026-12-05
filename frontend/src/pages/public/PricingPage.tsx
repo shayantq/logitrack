@@ -246,10 +246,10 @@ export default function PricingPage() {
             </div>
           </div>
           <Accordion.Root type="single" collapsible className="divide-y divide-border border-y border-border" dir="rtl" data-testid="pricing-faq">
-            {PRICING_FAQ.map(({ q, a }, i) => (
-                <Accordion.Item key={q} value={`p${i}`}>
+            {PRICING_FAQ.map(({ id, q, a }) => (
+                <Accordion.Item key={id} value={id}>
                   <Accordion.Header>
-                    <Accordion.Trigger className="group flex w-full items-center gap-4 py-5 text-right text-base font-bold transition hover:text-brand sm:text-lg">
+                    <Accordion.Trigger data-ga-faq={id} className="group flex w-full items-center gap-4 py-5 text-right text-base font-bold transition hover:text-brand sm:text-lg">
                       <span className="flex-1">{q}</span>
                       <ChevronDown className="size-5 shrink-0 text-muted transition-transform duration-300 group-data-[state=open]:rotate-180" />
                     </Accordion.Trigger>

@@ -2,7 +2,9 @@ import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 import logging
+import re
 import secrets
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -15,11 +17,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as PoolTimeoutError
 
 from app.database import db_dependency
-from app.core.http_security import SecurityHeadersMiddleware, build_csp, install_access_log_redaction
+from app.core.http_security import GA_DOCUMENT, GA_REFERRER_POLICY, SecurityHeadersMiddleware, build_csp, install_access_log_redaction
 from app.core.observability import MetricsMiddleware, configure_logging, render_metrics
 from app.core.request_context import RequestContextMiddleware, request_id
 from app.core.security import enforce_production_settings, is_production
-from app.core.site_metadata import INDEX_TITLE, NO_INDEX, PUBLIC_PAGES, SITE_ORIGIN, page_head, sitemap_xml
+from app.core.site_metadata import ANALYTICS_PAGES, INDEX_TITLE, NO_INDEX, PUBLIC_PAGES, SITE_ORIGIN, page_head, sitemap_xml
 from app.core.validation_messages import translate
 from app.core.tenancy import TenantIsolationError, set_system_scope
 from app.services.stock_ledger import LedgerViolationError
@@ -37,6 +39,9 @@ logger = logging.getLogger("pasineh")
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIST = Path(os.getenv("FRONTEND_DIST", BASE_DIR.parent / "frontend" / "dist"))
 SPA_INDEX = FRONTEND_DIST / "index.html"
+_SITE_URL = urlsplit(SITE_ORIGIN)
+_GA_HOSTS = (_SITE_URL.netloc, f"{_SITE_URL.netloc}:443")
+_GA_ID = re.compile(r"G-[A-Z0-9]{10}")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -109,6 +114,13 @@ def serve_react_app(request: Request):
         return JSONResponse(status_code=404, content={"error": "اپ React ساخته نشده است (cd frontend && npm run build)."})
     path = request.url.path.rstrip("/") or "/"
     headers = NO_CACHE if path in PUBLIC_PAGES else {"Cache-Control": "no-store", "X-Robots-Tag": NO_INDEX}
+    if (_PRODUCTION and request.url.scheme == _SITE_URL.scheme and request.url.netloc.lower() in _GA_HOSTS
+            and os.getenv("VITE_GA_ENABLED") == "true"
+            and _GA_ID.fullmatch(os.getenv("VITE_GA_MEASUREMENT_ID", ""))):
+        document = "marketing" if path in ANALYTICS_PAGES else "application"
+        request.scope[GA_DOCUMENT] = document
+        index_html = index_html.replace('<html lang="fa" dir="rtl">', f'<html lang="fa" dir="rtl" data-ga-document="{document}">', 1)
+        index_html = index_html.replace("<head>", f'<head>\n    <meta name="referrer" content="{GA_REFERRER_POLICY}">', 1)
     return HTMLResponse(index_html.replace(INDEX_TITLE, page_head(path), 1), headers=headers)
 
 

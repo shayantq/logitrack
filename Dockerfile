@@ -4,6 +4,8 @@ WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
+ARG VITE_GA_ENABLED=false
+ARG VITE_GA_MEASUREMENT_ID
 RUN npm run build
 
 # ---------- مرحله ۲: اپلیکیشن پایتون ----------
@@ -34,6 +36,12 @@ RUN useradd --create-home --uid 1000 app && mkdir -p /code/media && chown app:ap
 # فایل‌های اضافه (venv، .env، کش‌ها، node_modules و ...) با .dockerignore کنار گذاشته می‌شوند
 COPY --chown=app:app . .
 COPY --from=frontend --chown=app:app /frontend/dist /code/frontend/dist
+
+# The server selects the document CSP using the same public settings as the built frontend.
+ARG VITE_GA_ENABLED=false
+ARG VITE_GA_MEASUREMENT_ID
+ENV VITE_GA_ENABLED=${VITE_GA_ENABLED} \
+    VITE_GA_MEASUREMENT_ID=${VITE_GA_MEASUREMENT_ID}
 
 USER app
 EXPOSE 8000

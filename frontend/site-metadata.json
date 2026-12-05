@@ -1,6 +1,15 @@
 {
   "origin": "https://passineh.ir",
   "brand": "پسینه",
+  "analyticsPages": ["/", "/features", "/pricing", "/about", "/solutions", "/industries", "/integrations", "/security", "/guide", "/faq"],
+  "analyticsCampaignValues": {
+    "utm_source": ["google", "bing", "linkedin", "instagram", "telegram", "newsletter", "facebook", "whatsapp", "youtube", "aparat"],
+    "utm_medium": ["organic", "referral", "social", "email", "cpc", "paid-social"],
+    "utm_campaign": [],
+    "utm_content": [],
+    "utm_term": [],
+    "utm_id": []
+  },
   "publicPages": {
     "/": {
       "title": "پسینه | مدیریت سفارش، انبار و پخش",

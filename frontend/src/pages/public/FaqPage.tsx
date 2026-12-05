@@ -103,7 +103,7 @@ export default function FaqPage() {
                     {c.items.map(item => (
                       <Accordion.Item key={item.id} value={item.id} id={`q-${item.id}`} className="scroll-mt-28" data-testid="faq-item">
                         <Accordion.Header className="flex items-center gap-2">
-                          <Accordion.Trigger className="group flex flex-1 items-center gap-4 py-5 text-right font-bold leading-7 transition hover:text-brand data-[state=open]:text-brand">
+                          <Accordion.Trigger data-ga-faq={item.id} className="group flex flex-1 items-center gap-4 py-5 text-right font-bold leading-7 transition hover:text-brand data-[state=open]:text-brand">
                             <span className="flex-1">{item.q}</span>
                             <ChevronDown className="size-5 shrink-0 text-muted transition-transform duration-300 group-data-[state=open]:rotate-180" />
                           </Accordion.Trigger>

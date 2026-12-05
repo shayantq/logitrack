@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 _catalog = json.loads((Path(__file__).resolve().parents[2] / "frontend" / "site-metadata.json").read_text(encoding="utf-8"))
 SITE_ORIGIN: str = _catalog["origin"]
 PUBLIC_PAGES: dict[str, dict[str, str]] = _catalog["publicPages"]
+ANALYTICS_PAGES = frozenset(_catalog["analyticsPages"])
 _brand: str = _catalog["brand"]
 _operational_titles: dict[str, str] = _catalog["operationalTitles"]
 INDEX_TITLE = f"<title>{_brand}</title>"

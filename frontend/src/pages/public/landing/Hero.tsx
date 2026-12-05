@@ -191,7 +191,7 @@ export function Hero() {
                 </ul>
                 <div className="mt-7 flex flex-wrap gap-3">
                   <RequestAccessLink to="/request?plan=trial" className={buttonClass("primary", "lg")} data-testid="hero-cta">{`${faNumber(TRIAL_DAYS)} روز رایگان امتحان کنید`}<ArrowLeft className="size-4" /></RequestAccessLink>
-                  <Link to="/pricing" className={buttonClass("secondary", "lg")}>تعرفه‌ها</Link>
+                  <Link to="/pricing" data-ga-cta="pricing" className={buttonClass("secondary", "lg")}>تعرفه‌ها</Link>
                 </div>
                 {!reduced && (
                   <div className="mt-10 hidden items-center gap-2 text-sm text-muted md:flex [@media(max-height:760px)]:!hidden">

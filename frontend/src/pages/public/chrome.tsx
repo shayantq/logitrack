@@ -6,6 +6,7 @@ import { BRAND } from "@/brand";
 import { BrandWordmark, Logo, ThemeToggle } from "@/ui/brand";
 import { buttonClass, cn } from "@/ui/primitives";
 import { RequestAccessLink } from "@/components/RequestAccessLink";
+import { AnalyticsSettingsButton } from "@/analytics/AnalyticsConsent";
 import { ScrollTrigger, gsap, useReducedMotion } from "./motion";
 
 /** صفحه‌های اطلاع‌رسانی (جدا از بخش‌های صفحه اصلی) */
@@ -93,7 +94,7 @@ export function PublicHeader({ landing = false }: { landing?: boolean }) {
             <SectionName key={section} value={section ?? "سفر یک سفارش"} />
           </div>
         )}
-        <nav aria-label="ناوبری اصلی" className={cn("hidden items-center gap-1", landing ? "ms-auto lg:flex" : "ms-auto md:flex")}>
+        <nav aria-label="ناوبری اصلی" data-ga-navigation className={cn("hidden items-center gap-1", landing ? "ms-auto lg:flex" : "ms-auto md:flex")}>
           {landing && LANDING_NAV.map(n => (
             <a key={n.href} href={n.href} className="rounded-lg px-3 py-2 text-sm text-text-2 transition hover:bg-surface-2 hover:text-text">{n.label}</a>
           ))}
@@ -122,7 +123,7 @@ export function PublicHeader({ landing = false }: { landing?: boolean }) {
           </div>
         </div>
       </div>
-      <nav id="public-mobile-nav" aria-label="ناوبری موبایل" hidden={!open}
+      <nav id="public-mobile-nav" aria-label="ناوبری موبایل" data-ga-navigation hidden={!open}
         className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-border px-4 pb-5 pt-3 sm:hidden">
         {landing && LANDING_NAV.map(n => <a key={n.href} href={n.href} onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">{n.label}</a>)}
         <Link to="/track" onClick={() => setOpen(false)} className="block rounded-lg px-3 py-2.5 text-text-2 hover:bg-surface-2">پیگیری سفارش</Link>
@@ -189,7 +190,7 @@ export function PublicFooter() {
   }, [reduced]);
 
   return (
-    <footer className="relative overflow-hidden border-t border-border bg-bg-2">
+    <footer data-ga-navigation className="relative overflow-hidden border-t border-border bg-bg-2">
       <div className="mx-auto grid max-w-7xl gap-10 px-4 py-14 sm:grid-cols-3 sm:px-6 lg:grid-cols-5">
         <div className="sm:col-span-3 lg:col-span-2">
           <Logo />
@@ -227,6 +228,7 @@ export function PublicFooter() {
         </div>
       </div>
       <div className="mx-auto max-w-7xl px-4 py-6 text-center text-xs text-muted sm:px-6">
+        <AnalyticsSettingsButton className="mx-auto block min-h-11 rounded-lg px-3 text-sm text-brand hover:underline" />
         © {new Date().getFullYear()} {BRAND.nameFa}
       </div>
     </footer>

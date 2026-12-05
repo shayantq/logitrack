@@ -189,7 +189,9 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: tests/ui/package-lock.json
+          cache-dependency-path: |
+            tests/ui/package-lock.json
+            frontend/package-lock.json
 
       - name: Prepare Playwright and browser image
         working-directory: tests/ui
@@ -219,6 +221,25 @@ jobs:
             --workdir /work/tests/ui \
             "$PLAYWRIGHT_IMAGE" node high-ux.mjs "http://localhost:${WEB_PORT}" high-ux-evidence 2>&1 | tee high-ux.log
 
+      - name: Build isolated analytics test documents
+        env:
+          VITE_GA_ENABLED: "true"
+          VITE_GA_MEASUREMENT_ID: G-TEST123456
+        run: |
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build -- --outDir dist/ga-test
+          docker compose exec -T web python -m tests.ui.render_analytics_documents \
+            < frontend/dist/ga-test/index.html > frontend/dist/ga-test/documents.json
+
+      - name: Run GA4 privacy and consent scenarios
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm --init --ipc=host --network none \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/work" \
+            --workdir /work/tests/ui \
+            "$PLAYWRIGHT_IMAGE" node analytics.mjs /work/frontend/dist/ga-test 2>&1 | tee tests/ui/analytics.log
+
       - name: Collect service logs
         if: failure()
         run: docker compose logs --no-color --timestamps > tests/ui/docker-compose.log
@@ -231,6 +252,7 @@ jobs:
           path: |
             tests/ui/e2e.log
             tests/ui/high-ux.log
+            tests/ui/analytics.log
             tests/ui/high-ux-evidence/
             tests/ui/e2e-failure-*.png
             tests/ui/docker-compose.log
@@ -342,11 +364,14 @@ jobs:
         id: image
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_GA_ENABLED: ${{ vars.VITE_GA_ENABLED || 'false' }}
+          VITE_GA_MEASUREMENT_ID: ${{ vars.VITE_GA_MEASUREMENT_ID }}
         run: |
           set -euo pipefail
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
           image="$repository:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" .
+          docker build --build-arg VITE_GA_ENABLED --build-arg VITE_GA_MEASUREMENT_ID \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" .
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7 image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$image"
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$image"

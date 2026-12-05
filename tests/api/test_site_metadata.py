@@ -21,6 +21,68 @@ OPERATIONAL_PAGES = (
 )
 
 
+def test_analytics_csp_is_limited_to_marketing_documents(site_client, monkeypatch):
+    monkeypatch.setattr(main, "_PRODUCTION", True)
+    monkeypatch.setenv("VITE_GA_ENABLED", "true")
+    monkeypatch.setenv("VITE_GA_MEASUREMENT_ID", "G-TEST123456")
+    marketing = tuple(path for path in PUBLIC_PAGES if path not in ("/privacy", "/terms"))
+    collectors = {"https://www.google-analytics.com", "https://region1.google-analytics.com"}
+    tag_host = "https://www.googletagmanager.com"
+    for path in marketing:
+        response = site_client.get(ORIGIN + path, params={"email": "synthetic@example.test"})
+        assert response.status_code == 200
+        assert 'data-ga-document="marketing"' in response.text
+        assert 'synthetic@example.test' not in response.text
+        assert response.headers["cache-control"] == "no-cache, must-revalidate"
+        assert response.headers["referrer-policy"] == "strict-origin"
+        directives = dict(item.split(" ", 1) for item in response.headers["content-security-policy"].split("; "))
+        assert set(directives["connect-src"].split()) == {
+            ORIGIN + "/organization-requests/form-options", ORIGIN + "/auth/logout", tag_host, *collectors,
+        }
+        assert set(directives["img-src"].split()) == {"'self'", "data:", "blob:", *collectors}
+        assert {host for host in directives["script-src"].split() if host.startswith("https:")} == {tag_host}
+        assert directives["frame-ancestors"] == "'none'"
+        assert directives["frame-src"] == "'none'"
+        assert directives["worker-src"] == "'none'"
+        assert directives["script-src-attr"] == "'none'"
+    for path in (*OPERATIONAL_PAGES, "/privacy", "/terms", "/app/forgot-password", "/app/driver", "/app/platform"):
+        response = site_client.get(ORIGIN + path)
+        assert response.status_code == 200
+        assert 'data-ga-document="application"' in response.text
+        assert response.headers["referrer-policy"] == "strict-origin"
+        assert '<meta name="referrer" content="strict-origin">' in response.text
+        assert "google" not in response.headers["content-security-policy"]
+        if path not in ("/privacy", "/terms"):
+            assert response.headers["cache-control"] == "no-store"
+    api = site_client.get(ORIGIN + "/organization-requests/form-options")
+    assert api.status_code == 200
+    assert "google" not in api.headers["content-security-policy"]
+
+
+@pytest.mark.parametrize(("production", "flag", "measurement", "origin"), [
+    (False, "true", "G-TEST123456", ORIGIN),
+    (True, "false", "G-TEST123456", ORIGIN),
+    (True, "true", None, ORIGIN),
+    (True, "true", "GTM-T8TMFF2G", ORIGIN),
+    (True, "true", "G-TEST123456", "https://preview.invalid"),
+    (True, "true", "G-TEST123456", "https://passineh.ir.preview.invalid"),
+    (True, "true", "G-TEST123456", "https://www.passineh.ir"),
+    (True, "true", "G-TEST123456", "http://passineh.ir"),
+    (True, "true", "G-TEST123456", "https://passineh.ir:8443"),
+])
+def test_analytics_document_requires_valid_production_configuration(site_client, monkeypatch, production, flag, measurement, origin):
+    monkeypatch.setattr(main, "_PRODUCTION", production)
+    monkeypatch.setenv("VITE_GA_ENABLED", flag)
+    if measurement is None:
+        monkeypatch.delenv("VITE_GA_MEASUREMENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("VITE_GA_MEASUREMENT_ID", measurement)
+    response = site_client.get(origin + "/")
+    assert response.status_code == 200
+    assert "data-ga-document" not in response.text
+    assert "google" not in response.headers["content-security-policy"]
+
+
 class DocumentHead(HTMLParser):
     def __init__(self, html):
         super().__init__()

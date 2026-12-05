@@ -13,7 +13,7 @@ export function RequestAccessLink({ to, className, children, ...props }: {
 }) {
   const { data, isSuccess } = useOrganizationRequestOptions();
   if (isSuccess && data.accepting_requests === true) {
-    return <Link to={to} className={className} {...props}>{children}</Link>;
+    return <Link to={to} className={className} data-ga-cta="request_access" {...props}>{children}</Link>;
   }
   return (
     <button type="button" disabled title={ORGANIZATION_REQUESTS_PAUSED_MESSAGE}

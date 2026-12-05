@@ -1,5 +1,11 @@
 # تنظیمات قابل تغییر از فایل .env کنار همین فایل خوانده می‌شوند (نمونه: .env.example)
 
+x-app-build: &app-build
+  context: .
+  args:
+    VITE_GA_ENABLED: ${VITE_GA_ENABLED:-false}
+    VITE_GA_MEASUREMENT_ID: ${VITE_GA_MEASUREMENT_ID:-}
+
 x-app-env: &app-env
   MEDIA_ROOT: /code/media
   # برنامه با نقش APP_DB_USER (اگر تنظیم شده؛ app/db_roles.py) و مایگریشن/بازسازی دمو با کاربر مدیر
@@ -70,7 +76,7 @@ services:
 
   # اپلیکیشن FastAPI — قبل از اجرا، مایگریشن‌های Alembic را خودکار اعمال می‌کند
   web:
-    build: .
+    build: *app-build
     image: ${PASINEH_IMAGE:-pasineh-app:local}
     restart: unless-stopped
     logging: *logging
@@ -102,7 +108,7 @@ services:
 
   # Celery Worker — پردازش ناهمگام گزارش‌های سنگین، جدا از پردازش وب
   celery_worker:
-    build: .
+    build: *app-build
     image: ${PASINEH_IMAGE:-pasineh-app:local}
     restart: unless-stopped
     logging: *logging
@@ -120,7 +126,7 @@ services:
 
   # Celery Beat — زمان‌بند تسک‌های دوره‌ای (بررسی خودکار موجودی رو‌به‌اتمام هر ساعت)
   celery_beat:
-    build: .
+    build: *app-build
     image: ${PASINEH_IMAGE:-pasineh-app:local}
     restart: unless-stopped
     logging: *logging
