@@ -43,8 +43,9 @@ ACTION_CATEGORY = {
     "partner.create": "partners", "partner.update": "partners", "partner.archive": "partners",
     "partner.activate": "partners", "partner.delete": "partners",
     "stock.adjust": "inventory", "stock.reverse": "inventory", "stock.status_change": "inventory", "stock.disposition": "inventory",
-    "stocktake.create": "inventory", "stocktake.approve": "inventory", "stocktake.cancel": "inventory",
-    "stocktake.recount": "inventory", "location.lock": "inventory", "valuation.method": "settings",
+    "stocktake.create": "inventory", "stocktake.submit": "inventory", "stocktake.recount": "inventory",
+    "stocktake.approve": "inventory", "stocktake.approval_denied": "inventory", "stocktake.cancel": "inventory",
+    "location.lock": "inventory", "valuation.method": "settings",
     "permission.update": "security", "permission.reset": "security",
     "label.print": "labels", "label.reprint": "labels",
     "data.import": "system", "cutover.check": "system",
@@ -57,18 +58,20 @@ def actor_label(user: User | None) -> str | None:
 
 def log(db: Session, actor: User | None, action: str, summary: str, *, target: User | None = None,
         target_type: str | None = None, target_id: int | None = None, target_label: str | None = None,
-        details: dict | None = None, organization_id: int | None = None, reason: str | None = None) -> AuditLog:
+        details: dict | None = None, organization_id: int | None = None, reason: str | None = None,
+        include_personal_metadata: bool = True) -> AuditLog:
     if target is not None:
         target_type, target_id, target_label = "user", target.id, target_label or actor_label(target)
     org_id = organization_id
     if org_id is None:
         org_id = actor.organization_id if actor is not None else (target.organization_id if target is not None else None)
-    row = AuditLog(organization_id=org_id, actor_id=actor.id if actor is not None else None, actor_name=actor_label(actor),
+    row = AuditLog(organization_id=org_id, actor_id=actor.id if actor is not None else None,
+                   actor_name=actor_label(actor) if include_personal_metadata else None,
                    action=action, category=ACTION_CATEGORY.get(action, action.split(".")[0][:16]),
                    target_type=target_type, target_id=target_id, target_label=(target_label or None) and target_label[:200],
                    summary=summary[:500], reason=(reason or None) and reason[:500], details=details,
-                   ip=request_context.client_ip.get(),
-                   user_agent=request_context.user_agent.get())
+                   ip=request_context.client_ip.get() if include_personal_metadata else None,
+                   user_agent=request_context.user_agent.get() if include_personal_metadata else None)
     db.add(row)
     return row
 

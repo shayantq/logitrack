@@ -215,12 +215,13 @@ function ReviewView({ st, run, busy }: { st: Detail; run: (fn: () => Promise<Det
     <div className="space-y-5" data-testid="stocktake-review">
       {st.self_review && (
         <p className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-soft/50 px-4 py-3 text-sm text-text-2">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />بخشی از این شمارش را خودتان انجام داده‌اید؛ بهتر است شمارش و تأیید با دو نفر باشد.</p>
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />
+          {st.can_approve ? "بخشی از این شمارش را خودتان انجام داده‌اید." : "برای تأیید این انبارگردانی، تأییدکنندهٔ مستقل لازم است."}</p>
       )}
       {review && (
         <p className={cn("rounded-xl px-4 py-3 text-sm", st.needs_full_approval ? "bg-warning-soft/60 text-text" : "bg-surface-2 text-text-2")} data-testid="stocktake-threshold">
-          ارزش کل مغایرت {faNumber(st.variance_value_total ?? 0)} ریال — سقف تأیید سازمان {faNumber(st.approval_threshold)} ریال
-          {st.needs_full_approval ? "؛ تأیید با مجوز «بالای سقف» (ادمین) لازم است." : "؛ تأیید «زیر سقف» کافی است."}</p>
+          ارزش کل مغایرت {faNumber(st.variance_value_total ?? 0)} ریال — سقف تأیید این شمارش {faNumber(st.approval_threshold)} ریال
+          {st.needs_full_approval ? "؛ مجوز «بالای سقف» لازم است." : "؛ مجوز «زیر سقف» کافی است."}</p>
       )}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="دقت موجودی" value={`${faNumber(st.accuracy ?? 0)}٪`} tone={(st.accuracy ?? 0) >= 95 ? "success" : "warning"} hint={`${faNumber(st.variance_lines ?? 0)} قلم مغایرت از ${faNumber(st.lines_total)}`} />
@@ -239,7 +240,7 @@ function ReviewView({ st, run, busy }: { st: Detail; run: (fn: () => Promise<Det
               شمارش مجدد انتخاب‌شده‌ها</Button>
             <Input value={note} onChange={e => setNote(e.target.value)} placeholder="یادداشت تأیید (در گزارش فعالیت)" className="h-8 w-56 text-xs" data-testid="stocktake-approve-note" />
             <Button size="sm" icon={<CheckCircle2 className="size-4" />} loading={busy} data-testid="stocktake-approve" disabled={!st.can_approve}
-              title={st.can_approve ? undefined : st.needs_full_approval ? "ارزش مغایرت از سقف تأیید شما بیشتر است" : "تأیید این شمارش با شما نیست (تفکیک وظایف)"}
+              title={st.can_approve ? undefined : st.self_review ? "تأییدکنندهٔ مستقل لازم است" : "مجوز لازم برای تأیید این انبارگردانی را ندارید"}
               onClick={() => confirmDialog({ title: "تأیید و اصلاح موجودی؟", text: `${faNumber(st.variance_lines ?? 0)} قلم مغایرت در دفتر گردش با نوع «انبارگردانی» ثبت و موجودی اصلاح می‌شود. این کار برگشت ندارد.`, confirmLabel: "تأیید و اصلاح" })
                 .then(ok => ok && run(() => unwrap(api.POST("/stocktakes/{stocktake_id}/approve", { ...path, body: { reasons: reasons as never, note: note || null } }))))}>
               تأیید و اصلاح موجودی</Button>

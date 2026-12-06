@@ -17,8 +17,8 @@
   • قفل محل (lock) — محل‌های محدوده تا تأیید/لغو هیچ ورود و خروجی نمی‌پذیرند (stock_ledger._ensure_not_counting)،
     برداشت و جانمایی هم آن‌ها را پیشنهاد نمی‌دهد.
 
-تأیید: اگر ارزش کل مغایرت از «سقف تأیید» سازمان (control_settings) بیشتر باشد مجوز «تأیید بالای سقف» لازم است،
-وگرنه مجوز «تأیید زیر سقف» کافی است. تفکیک وظایف: مدیر انبار شمارشی را که خودش شمرده تأیید نمی‌کند.
+تأیید مغایرت حساس، مجوز «تأیید بالای سقف» و بازبین مستقل از شمارنده‌ها و ارسال‌کننده‌ها را لازم دارد.
+مدیر انبار در اختلاف زیر سقف هم شمارش خودش را تأیید نمی‌کند.
 موجودی هرگز کمتر از رزرو سفارش‌های باز نمی‌شود (اختلاف باقی‌مانده در ستون «اصلاح‌شده» دیده می‌شود).
 """
 from __future__ import annotations
@@ -26,15 +26,17 @@ from __future__ import annotations
 import secrets
 import string
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core import request_context
 from app.core.iran import fa_digits
 from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope
 from app.core.wms import ABC_COUNT_DAYS, AVAILABLE
-from app.models import Inventory, Location, Product, StockBalance, Stocktake, StocktakeLine, User, Warehouse
+from app.models import AuditLog, Inventory, Location, Product, StockBalance, Stocktake, StocktakeLine, User, Warehouse
 from app.services import audit_service, control_settings, location_service, notification_service, permission_service, stock_ledger
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
@@ -82,10 +84,15 @@ def _warehouse_allowed(user: User, warehouse_id: int) -> None:
         raise ForbiddenError("فقط انبار خودتان را می‌توانید انبارگردانی کنید.")
 
 
-def _load(db: Session, user: User, stocktake_id: int) -> Stocktake:
+def _load(db: Session, user: User, stocktake_id: int, *, for_update: bool = False) -> Stocktake:
     _ensure_staff(user)
-    st = db.get(Stocktake, stocktake_id)
-    if st is None or (_role(user) == "warehouse_manager" and st.warehouse_id != user.warehouse_id):
+    query = db.query(Stocktake).filter(Stocktake.id == stocktake_id, Stocktake.organization_id == user.organization_id)
+    if _role(user) == "warehouse_manager":
+        query = query.filter(Stocktake.warehouse_id == user.warehouse_id)
+    if for_update:
+        query = query.populate_existing().with_for_update(of=Stocktake)
+    st = query.first()
+    if st is None:
         raise NotFoundError("انبارگردانی یافت نشد.")
     return st
 
@@ -123,6 +130,74 @@ def _names(db: Session, ids: set[int | None]) -> dict[int, str]:
 def _variance_value(st: Stocktake) -> float:
     return sum(abs((l.counted_qty or 0) - (l.expected_qty or 0)) * (l.unit_price or 0)
                for l in st.lines if l.counted_qty is not None and l.expected_qty is not None)
+
+
+@dataclass(frozen=True)
+class _ApprovalRules:
+    threshold: int
+    needs_full: bool
+    self_review: bool
+    self_approval_denied: bool
+
+
+def _stocktake_audit(db: Session, st: Stocktake):
+    return db.query(AuditLog).filter(AuditLog.organization_id == st.organization_id, AuditLog.target_type == "stocktake",
+                                     AuditLog.target_id == st.id)
+
+
+def _lowest_count_threshold(db: Session, st: Stocktake, threshold: int) -> int:
+    """Keep the most protective policy applied since the count began, including legacy counts."""
+    if st.created_at is None:
+        return threshold
+    changes = db.query(AuditLog.details).filter(
+        AuditLog.organization_id == st.organization_id, AuditLog.action == "valuation.method",
+        AuditLog.target_type == "organization", AuditLog.target_id == st.organization_id,
+        AuditLog.created_at >= st.created_at,
+    )
+    for (details,) in changes:
+        limits = (details or {}).get("count_approval_value")
+        if limits:
+            threshold = min(threshold, limits["before"], limits["after"])
+    return threshold
+
+
+def _approval_rules(db: Session, user: User, st: Stocktake, total: float) -> _ApprovalRules:
+    current = control_settings.of(db, st.organization_id)["count_approval_value"]
+    starting = None
+    escalated = False
+    counted = any(line.counted_by_id == user.id for line in st.lines)
+    submitted = st.submitted_by_id == user.id
+    history = _stocktake_audit(db, st).with_entities(AuditLog.action, AuditLog.actor_id, AuditLog.details).filter(
+        AuditLog.action.in_(("stocktake.create", "stocktake.submit", "stocktake.recount", "stocktake.counter_retained")),
+    )
+    for action, actor_id, metadata in history:
+        details = metadata or {}
+        if action == "stocktake.create":
+            starting = details.get("approval_threshold")
+        elif action == "stocktake.submit":
+            submitted |= actor_id == user.id
+            escalated |= details.get("needs_full_approval") is True
+        elif action == "stocktake.recount":
+            submitted |= details.get("previous_submitter_id") == user.id
+        else:
+            counted |= actor_id == user.id
+    threshold = _lowest_count_threshold(db, st, min(current, starting) if starting is not None else current)
+    needs_full = escalated or total > threshold
+    self_review = counted or (needs_full and submitted)
+    return _ApprovalRules(threshold, needs_full, self_review, self_review and (needs_full or _role(user) != "org_admin"))
+
+
+def _retain_counters(db: Session, st: Stocktake, counter_ids: set[int | None]) -> None:
+    """Keep provenance before a recount or another counter replaces current attribution."""
+    ids = counter_ids - {None}
+    if not ids:
+        return
+    retained = {actor_id for (actor_id,) in _stocktake_audit(db, st).with_entities(AuditLog.actor_id).filter(
+        AuditLog.action == "stocktake.counter_retained", AuditLog.actor_id.in_(ids),
+    )}
+    for actor_id in ids - retained:
+        db.add(AuditLog(organization_id=st.organization_id, actor_id=actor_id, action="stocktake.counter_retained",
+                        category="inventory", target_type="stocktake", target_id=st.id, summary="سابقه شمارنده حفظ شد."))
 
 
 # ---------------------------------------------------------------------------
@@ -173,13 +248,12 @@ def _detail(db: Session, user: User, st: Stocktake) -> dict:
     counted = sum(1 for l in st.lines if l.counted_qty is not None)
     data = _summary(st, {st.warehouse_id: warehouse.name if warehouse else ""})
     can_count = st.status == "counting" and (_role(user) == "org_admin" or user.warehouse_id == st.warehouse_id)
-    counters = {l.counted_by_id for l in st.lines if l.counted_by_id}
-    threshold = control_settings.of(db, st.organization_id)["count_approval_value"]
     variance_value = _variance_value(st) if reveal else None
-    needs_full = variance_value is not None and variance_value > threshold
-    can_approve = st.status == "review" and (permission_service.allowed(db, user, "stocktake.approve") or (
-        not needs_full and permission_service.allowed(db, user, "stocktake.approve_minor")))
-    segregation = _role(user) != "org_admin" and user.id in counters
+    rules = _approval_rules(db, user, st, variance_value) if variance_value is not None else None
+    can_approve = st.status == "review" and rules is not None and not rules.self_approval_denied and (
+        permission_service.allowed(db, user, "stocktake.approve")
+        or (not rules.needs_full and permission_service.allowed(db, user, "stocktake.approve_minor"))
+    )
     data.update(
         note=st.note, lines=lines, revealed=reveal, approval_note=st.approval_note,
         created_by=names.get(st.created_by_id), submitted_by=names.get(st.submitted_by_id), approved_by=names.get(st.approved_by_id),
@@ -187,15 +261,15 @@ def _detail(db: Session, user: User, st: Stocktake) -> dict:
         **({k: (round(v) if isinstance(v, float) else v) for k, v in totals.items()} if reveal else
            {k: None for k in totals}),
         variance_value_total=round(variance_value) if variance_value is not None else None,
-        approval_threshold=threshold, needs_full_approval=needs_full,
+        approval_threshold=rules.threshold if rules else control_settings.of(db, st.organization_id)["count_approval_value"],
+        needs_full_approval=rules.needs_full if rules else False,
         locked_locations=db.query(Location).filter(Location.count_lock_id == st.id).count() if st.status in ACTIVE else 0,
         can_count=can_count,
         can_submit=can_count and counted == len(st.lines) and len(st.lines) > 0,
         can_review=reviewer and st.status == "review",
-        can_approve=bool(can_approve) and not segregation,
+        can_approve=can_approve,
         can_cancel=permission_service.allowed(db, user, "stocktake.approve") and st.status in ACTIVE,
-        # تفکیک وظایف: هشدار وقتی تأییدکننده خودش هم شمرده است (مدیر انبار اصلاً نمی‌تواند تأیید کند)
-        self_review=reviewer and st.status == "review" and user.id in counters,
+        self_review=st.status == "review" and rules is not None and rules.self_review,
     )
     return data
 
@@ -372,7 +446,8 @@ def create(db: Session, user: User, *, warehouse_id: int, scope: str, product_id
                       f"انبارگردانی {COUNT_TYPE_LABELS[count_type]} {st.code} در «{warehouse.name}» شروع شد"
                       f"{' با قفل محل‌ها' if freeze_mode == 'lock' else ''}",
                       target_type="stocktake", target_id=st.id, target_label=st.code,
-                      details={"count_type": count_type, "blind": blind, "freeze_mode": freeze_mode, "lines": len(seen)})
+                      details={"count_type": count_type, "blind": blind, "freeze_mode": freeze_mode, "lines": len(seen),
+                               "approval_threshold": control_settings.of(db, st.organization_id)["count_approval_value"]})
     db.commit()
     db.refresh(st)
     return _detail(db, user, st)
@@ -392,11 +467,9 @@ def _unlock(db: Session, st: Stocktake) -> None:
 
 
 def _counting(db: Session, user: User, stocktake_id: int) -> Stocktake:
-    st = _load(db, user, stocktake_id)
+    st = _load(db, user, stocktake_id, for_update=True)
     if st.status != "counting":
         raise ConflictError("این انبارگردانی در مرحله شمارش نیست.")
-    if _role(user) == "warehouse_manager" and user.warehouse_id != st.warehouse_id:
-        raise ForbiddenError()
     return st
 
 
@@ -405,6 +478,8 @@ def count(db: Session, user: User, stocktake_id: int, line_id: int, counted_qty:
     line = next((l for l in st.lines if l.id == line_id), None)
     if line is None:
         raise NotFoundError("این قلم در انبارگردانی نیست.")
+    if line.counted_by_id != user.id:
+        _retain_counters(db, st, {line.counted_by_id})
     # موجودی سیستم در همین لحظه — مبنای مغایرت (در شمارش کور به شمارنده نمایش داده نمی‌شود)
     line.counted_qty, line.expected_qty = counted_qty, _expected(db, st, line)
     line.counted_at, line.counted_by_id = _now(), user.id
@@ -452,8 +527,11 @@ def submit(db: Session, user: User, stocktake_id: int) -> dict:
         raise ConflictError(f"{fa_digits(str(len(missing)))} قلم هنوز شمرده نشده است (مثلاً «{missing[0]}»).")
     if not st.lines:
         raise ConflictError("هیچ قلمی شمرده نشده است.")
+    rules = _approval_rules(db, user, st, _variance_value(st))
     st.status, st.submitted_at, st.submitted_by_id = "review", _now(), user.id
     notification_service.stocktake_event(db, st, "submitted", user)
+    audit_service.log(db, user, "stocktake.submit", "انبارگردانی برای بررسی ارسال شد.", target_type="stocktake",
+                      target_id=st.id, details={"needs_full_approval": rules.needs_full}, include_personal_metadata=False)
     db.commit()
     db.refresh(st)
     return _detail(db, user, st)
@@ -462,41 +540,61 @@ def submit(db: Session, user: User, stocktake_id: int) -> dict:
 # ---------------------------------------------------------------------------
 # بررسی و تأیید
 # ---------------------------------------------------------------------------
-def _review(db: Session, user: User, stocktake_id: int) -> Stocktake:
+def _review(db: Session, user: User, stocktake_id: int, *, allow_replay: bool = False) -> Stocktake:
     _ensure_reviewer(db, user)
-    st = _load(db, user, stocktake_id)
-    if st.status != "review":
+    st = _load(db, user, stocktake_id, for_update=True)
+    if st.status != "review" and not (allow_replay and st.status == "approved" and st.approved_by_id == user.id):
         raise ConflictError("این انبارگردانی در مرحله بررسی نیست.")
     return st
 
 
 def recount(db: Session, user: User, stocktake_id: int, line_ids: list[int], note: str | None) -> dict:
     st = _review(db, user, stocktake_id)
-    targets = [l for l in st.lines if l.id in set(line_ids)]
+    selected = set(line_ids)
+    targets = [l for l in st.lines if l.id in selected]
     if not targets:
         raise ConflictError("اقلام شمارش مجدد را انتخاب کنید.")
+    _retain_counters(db, st, {line.counted_by_id for line in targets})
+    last_submitter_id = st.submitted_by_id
     for l in targets:
         l.previous_count, l.counted_qty, l.expected_qty = l.counted_qty, None, None
         l.counted_at, l.counted_by_id, l.recount_note = None, None, (note or "").strip() or "شمارش مجدد"
     st.status, st.submitted_at, st.submitted_by_id = "counting", None, None
     notification_service.stocktake_event(db, st, "recount", user, note)
     audit_service.log(db, user, "stocktake.recount", f"شمارش مجدد {fa_digits(str(len(targets)))} قلم از {st.code} خواسته شد",
-                      target_type="stocktake", target_id=st.id, target_label=st.code, reason=(note or "").strip() or None)
+                      target_type="stocktake", target_id=st.id, target_label=st.code, reason=(note or "").strip() or None,
+                      details={"previous_submitter_id": last_submitter_id})
     db.commit()
     db.refresh(st)
     return _detail(db, user, st)
 
 
 def approve(db: Session, user: User, stocktake_id: int, reasons: dict[int, str], note: str | None = None) -> dict:
-    st = _review(db, user, stocktake_id)
-    threshold = control_settings.of(db, st.organization_id)["count_approval_value"]
+    st = _review(db, user, stocktake_id, allow_replay=True)
+    if st.status == "approved":
+        db.commit()
+        return _detail(db, user, st)
     total = _variance_value(st)
-    needed = "stocktake.approve" if total > threshold else "stocktake.approve_minor"
-    if not (permission_service.allowed(db, user, needed) or permission_service.allowed(db, user, "stocktake.approve")):
-        raise ForbiddenError(f"ارزش مغایرت ({fa_digits(f'{round(total):,}')} ریال) از سقف تأیید شما بیشتر است؛ "
-                             "تأیید با ادمین سازمان است.")
-    if _role(user) != "org_admin" and any(l.counted_by_id == user.id for l in st.lines):
-        raise ForbiddenError("تفکیک وظایف: شمارشی را که خودتان انجام داده‌اید نمی‌توانید تأیید کنید.")
+    rules = _approval_rules(db, user, st, total)
+    if rules.self_approval_denied:
+        audit_service.record(db, user, "stocktake.approval_denied", "تأیید انبارگردانی به دلیل تفکیک وظایف رد شد.",
+                             target_type="stocktake", target_id=st.id, include_personal_metadata=False,
+                             details={"reason_code": "separation_of_duties", "request_id": request_context.request_id.get()})
+        raise ForbiddenError("طبق قاعدهٔ تفکیک وظایف، تأییدکنندهٔ مستقل لازم است.")
+    if rules.needs_full and not permission_service.allowed(db, user, "stocktake.approve"):
+        raise ForbiddenError("برای تأیید این انبارگردانی مجوز «بالای سقف» لازم است.")
+    try:
+        _post_approval(db, user, st, reasons, note, total, rules.threshold)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(st)
+    return _detail(db, user, st)
+
+
+def _post_approval(db: Session, user: User, st: Stocktake, reasons: dict[int, str], note: str | None,
+                   total: float, threshold: int) -> None:
     document = None
     adjusted = 0
     for l in sorted(st.lines, key=lambda l: (l.product_id, l.location_id or 0)):
@@ -532,14 +630,11 @@ def approve(db: Session, user: User, stocktake_id: int, reasons: dict[int, str],
                       target_type="stocktake", target_id=st.id, target_label=st.code, reason=st.approval_note,
                       details={"variance_value": round(total), "threshold": threshold, "adjusted_lines": adjusted,
                                "document": document.code if document else None})
-    db.commit()
-    db.refresh(st)
-    return _detail(db, user, st)
 
 
 def cancel(db: Session, user: User, stocktake_id: int, reason: str | None = None) -> dict:
     permission_service.ensure(db, user, "stocktake.approve", "لغو انبارگردانی با ادمین سازمان است.")
-    st = _load(db, user, stocktake_id)
+    st = _load(db, user, stocktake_id, for_update=True)
     if st.status not in ACTIVE:
         raise ConflictError("فقط انبارگردانی در حال انجام لغو می‌شود.")
     st.status, st.canceled_at = "canceled", _now()

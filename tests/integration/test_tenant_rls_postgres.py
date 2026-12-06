@@ -27,12 +27,15 @@ from app.database import Base, get_db
 from app.main import app
 from app.models import (
     AuditLog, DomainEvent, EpcisReceipt, Inventory, Order, OrderItem, Organization, OutboundMessage, PasswordReset,
-    Product, RoleEnum, User, Warehouse,
+    Product, RoleEnum, StockDocument, Stocktake, User, Warehouse,
 )
 from app.models_productivity import DeliveryAttempt, SupportAccessGrant
 from app.schemas.organization import OrganizationRequestCreate
-from app.services import delivery_service, messaging, notification_service, order_service, organization_request_service, session_service, user_service
-from app.services.exceptions import ConflictError, NotFoundError
+from app.services import (
+    delivery_service, messaging, notification_service, order_service, organization_request_service, session_service,
+    stock_ledger, stocktake_service, user_service,
+)
+from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 from tests.integration.conftest import TEST_DATABASE_URL
 
 PASSWORD = "rls-sample-password"
@@ -472,3 +475,99 @@ def _assert_contact_read_observes_concurrent_revocation(sessions, client, header
             revoker.commit()
             event.remove(engine, "before_cursor_execute", observe_lock_query)
         assert read.result(timeout=5).status_code == 403
+
+
+@pytest.mark.parametrize("concurrent_action", ["same_checker", "other_checker", "recount"])
+def test_sensitive_stocktake_has_one_posting_under_concurrent_review(rls_db, concurrent_action):
+    sessions, a, b = rls_db
+    with sessions() as db:
+        set_tenant(db, a.id)
+        maker = db.query(User).filter_by(username=a.username).one()
+        warehouse = Warehouse(name=f"Scope fixture {concurrent_action}", location="Tehran")
+        product = Product(name="Stocktake fixture", sku=f"scope-check-{concurrent_action}", price=1_000_000, weight_kg=1)
+        reviewer = User(username=f"{a.username}-{concurrent_action}", email=f"checker-{concurrent_action}@example.com",
+                        role=RoleEnum.ORG_ADMIN, hashed_password="fixture")
+        alternate = User(username=f"{a.username}-other-{concurrent_action}", email=f"alternate-{concurrent_action}@example.com",
+                         role=RoleEnum.ORG_ADMIN, hashed_password="fixture")
+        db.add_all([product, reviewer, alternate, warehouse])
+        db.flush()
+        warehouse_id = warehouse.id
+        bucket = stock_ledger.lock_bucket(db, product.id, warehouse_id)
+        stock_ledger.record(db, bucket, 20, "receipt")
+        db.commit()
+        reviewer_id, alternate_id, bucket_id = reviewer.id, alternate.id, bucket.id
+        stocktake = stocktake_service.create(db, maker, warehouse_id=warehouse_id, scope="partial",
+                                             product_ids=[product.id], title=None, note=None)
+        stocktake_id, line_id = stocktake["id"], stocktake["lines"][0]["id"]
+        stocktake_service.count(db, maker, stocktake_id, line_id, 10)
+        assert stocktake_service.submit(db, maker, stocktake_id)["needs_full_approval"]
+        with pytest.raises(ForbiddenError):
+            stocktake_service.approve(db, maker, stocktake_id, {})
+        assert db.get(Stocktake, stocktake_id).status == "review"
+        assert db.get(Inventory, bucket_id).quantity == 20
+
+    with sessions() as db:
+        set_tenant(db, b.id)
+        foreign = db.query(User).filter_by(username=b.username).one()
+        with pytest.raises(NotFoundError):
+            stocktake_service.approve(db, foreign, stocktake_id, {})
+
+    second_started = Event()
+    second_pid = None
+
+    def run_second():
+        with sessions() as db:
+            set_tenant(db, a.id)
+            # Reuse an identity-map entry after the first transaction posts.
+            active = db.get(Stocktake, stocktake_id)
+            assert active.status == "review"
+            actor = db.get(User, reviewer_id if concurrent_action == "same_checker" else alternate_id)
+            if concurrent_action == "recount":
+                return stocktake_service.recount(db, actor, stocktake_id, [line_id], None)
+            return stocktake_service.approve(db, actor, stocktake_id, {})
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool, sessions() as holder:
+            set_tenant(holder, a.id)
+            reviewer = holder.get(User, reviewer_id)
+            holder_pid = holder.scalar(text("SELECT pg_backend_pid()"))
+            holder.query(Stocktake).filter_by(id=stocktake_id).with_for_update(of=Stocktake).one()
+            engine = holder.get_bind()
+
+            def observe_lock(conn, cursor, statement, params, context, executemany):
+                nonlocal second_pid
+                pid = conn.connection.driver_connection.info.backend_pid
+                if pid != holder_pid and "FOR UPDATE OF stocktakes" in statement:
+                    second_pid = pid
+                    second_started.set()
+
+            event.listen(engine, "before_cursor_execute", observe_lock)
+            try:
+                concurrent = pool.submit(run_second)
+                assert second_started.wait(5), "the concurrent reviewer did not request the stocktake lock"
+                deadline = monotonic() + 5
+                while holder_pid not in holder.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": second_pid}):
+                    assert monotonic() < deadline, "the concurrent reviewer did not wait for the posting transaction"
+                    sleep(0.01)
+                approved = stocktake_service.approve(holder, reviewer, stocktake_id, {line_id: "loss"}, "Fixture reviewer")
+                if concurrent_action == "same_checker":
+                    assert concurrent.result(timeout=5) == approved
+                else:
+                    with pytest.raises(ConflictError):
+                        concurrent.result(timeout=5)
+            finally:
+                holder.rollback()
+                event.remove(engine, "before_cursor_execute", observe_lock)
+
+        with sessions() as db:
+            set_tenant(db, a.id)
+            assert db.get(Inventory, bucket_id).quantity == 10
+            doc = db.query(StockDocument).filter_by(reference_type="stocktake", reference_id=stocktake_id).one()
+            assert doc.posted_by_id == reviewer_id and [movement.quantity_change for movement in doc.movements] == [-10]
+            assert db.query(AuditLog).filter_by(action="stocktake.approve", target_type="stocktake", target_id=stocktake_id).count() == 1
+            assert db.query(DomainEvent).filter_by(event_type="stock.document.posted", aggregate_id=doc.id).count() == 1
+    finally:
+        with sessions() as db:
+            set_tenant(db, a.id)
+            db.delete(db.get(Stocktake, stocktake_id))
+            db.commit()

@@ -22,7 +22,7 @@ from app.services import (
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.services.inventory_service import move_between_locations
 from app.tasks import build_report_file
-from tests.wms_helpers import build_site, make_location
+from tests.wms_helpers import build_site, make_location, make_user
 
 
 @pytest.fixture()
@@ -108,7 +108,11 @@ def test_approval_threshold_and_segregation_of_duties(site):
     assert detail["needs_full_approval"] is True and detail["can_approve"] is False
     with pytest.raises(ForbiddenError, match="سقف"):
         stocktake_service.approve(db, manager, st["id"], {})
-    assert stocktake_service.approve(db, admin, st["id"], {})["lines"][0]["adjustment"] == 20
+    with pytest.raises(ForbiddenError, match="تفکیک وظایف"):
+        stocktake_service.approve(db, admin, st["id"], {})
+    assert _bin_qty(db, site["loc"]["a1"]["id"]) == 9
+    checker = make_user(db, admin.role, "independent-checker")
+    assert stocktake_service.approve(db, checker, st["id"], {})["lines"][0]["adjustment"] == 20
 
 
 def test_cycle_count_selects_due_abc_products(site):
