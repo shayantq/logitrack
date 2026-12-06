@@ -105,10 +105,12 @@ def update_organization(db: Session, organization_id: int, data: OrganizationUpd
     return _with_stats(db, [org])[0]
 
 
-def list_organization_users(db: Session, organization_id: int) -> list[User]:
-    if db.get(Organization, organization_id) is None:
+def list_organization_users(db: Session, organization_id: int) -> list[dict]:
+    if db.query(Organization.id).filter(Organization.id == organization_id).first() is None:
         raise NotFoundError("سازمان مورد نظر یافت نشد.")
-    return db.query(User).filter(User.organization_id == organization_id).order_by(User.id).all()
+    rows = db.query(User.id, User.full_name, User.role, User.is_active, User.driver_code, User.city) \
+        .filter(User.organization_id == organization_id).order_by(User.id).all()
+    return [dict(row._mapping) for row in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +130,20 @@ def get_profile(db: Session, organization_id: int) -> dict:
     org = _get_org(db, organization_id)
     data = {column.name: getattr(org, column.name) for column in Organization.__table__.columns}
     data["has_logo"] = bool(org.logo_path and storage.path_of(org.logo_path))
+    return data
+
+
+def get_platform_profile(db: Session, organization_id: int) -> dict:
+    row = db.query(
+        Organization.id, Organization.name, Organization.legal_name, Organization.business_type,
+        Organization.province, Organization.city, Organization.employee_count, Organization.monthly_order_volume,
+        Organization.warehouse_count, Organization.fleet_size, Organization.updated_at, Organization.logo_path,
+    ).filter(Organization.id == organization_id).first()
+    if row is None:
+        raise NotFoundError("سازمان مورد نظر یافت نشد.")
+    data = dict(row._mapping)
+    logo_path = data.pop("logo_path")
+    data["has_logo"] = bool(logo_path and storage.path_of(logo_path))
     return data
 
 

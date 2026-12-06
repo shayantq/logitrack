@@ -73,7 +73,7 @@ export default function RequestsPage() {
                   <td className="text-text-2">{BUSINESS_TYPES[r.business_type ?? ""] ?? r.business_type}</td>
                   <td>{r.province} / {r.city}</td>
                   <td>{ORDER_VOLUMES[r.monthly_order_volume ?? ""] ?? r.monthly_order_volume}</td>
-                  <td>{r.contact_name}<div className="font-mono text-xs text-muted ltr">{r.contact_mobile}</div></td>
+                  <td>{r.contact_name ?? "—"}{r.contact_mobile && <div className="font-mono text-xs text-muted ltr">{r.contact_mobile}</div>}</td>
                   <td className="max-w-40 truncate text-xs text-text-2" data-testid="request-referral" title={referralLabel(r.referral_source, r.referral_detail) ?? ""}>{referralLabel(r.referral_source, r.referral_detail) ?? <span className="text-muted">—</span>}</td>
                   <td className="text-xs text-text-2">{faDate(r.created_at)}</td>
                   <td><Badge tone={REQUEST_STATUS[r.status]?.tone ?? "muted"} dot>{REQUEST_STATUS[r.status]?.label ?? r.status}</Badge></td>

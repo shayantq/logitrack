@@ -17,7 +17,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as PoolTimeoutError
 
 from app.database import db_dependency
-from app.core.http_security import GA_DOCUMENT, GA_REFERRER_POLICY, SecurityHeadersMiddleware, build_csp, install_access_log_redaction
+from app.core.http_security import (
+    GA_DOCUMENT, GA_REFERRER_POLICY, NO_STORE_PREFIXES, SecurityHeadersMiddleware, build_csp, install_access_log_redaction,
+)
 from app.core.observability import MetricsMiddleware, configure_logging, render_metrics
 from app.core.request_context import RequestContextMiddleware, request_id
 from app.core.security import enforce_production_settings, is_production
@@ -343,4 +345,7 @@ async def unexpected_error_handler(request: Request, exc: Exception):
     logger.exception("خطای پیش‌بینی‌نشده در %s %s (request_id=%s)", request.method, request.url.path, rid)
     body = _error_body(500, f"خطای غیرمنتظره سرور؛ با کد پیگیری {rid} به پشتیبانی اطلاع دهید. هیچ تغییری ذخیره نشد.")
     body["request_id"] = rid
-    return JSONResponse(status_code=500, content=body, headers={"X-Request-ID": rid})
+    headers = {"X-Request-ID": rid}
+    if request.url.path.startswith(NO_STORE_PREFIXES):
+        headers["Cache-Control"] = "no-store"
+    return JSONResponse(status_code=500, content=body, headers=headers)

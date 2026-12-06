@@ -140,6 +140,22 @@ def test_platform_rating_and_isolation(env):
     assert client.get(f"/drivers/{driver.id}/overview", headers=_auth(b["admin"])).status_code == 404
 
 
+@pytest.mark.parametrize("driver_code", ["RLS-DRV-1", None])
+def test_platform_ratings_do_not_use_the_login_alias_as_display_name(env, driver_code):
+    client, db, e = env
+    tenant = e["alpha"]
+    driver = tenant["drivers"][0]
+    driver.full_name = None
+    driver.username = "12025550105"  # Reserved fictitious phone number.
+    driver.driver_code = driver_code
+    db.commit()
+    response = client.get(f"/platform/organizations/{tenant['org'].id}/drivers", headers=_auth(e["platform"]))
+    assert response.status_code == 200
+    row = next(item for item in response.json() if item["driver_id"] == driver.id)
+    assert row["driver_name"] == (driver_code or f"راننده {driver.id}")
+    assert driver.username not in response.text
+
+
 def test_overview_and_leaderboard(env):
     client, db, e = env
     a = e["alpha"]

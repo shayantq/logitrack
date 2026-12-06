@@ -9,13 +9,17 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core import storage
 from app.core.security import create_access_token
 from app.core.tenancy import set_tenant
+from app.main import app
 from app.models import AuditLog, Customer, Order, Organization, Product, RoleEnum, StockMovement, User, Vehicle
-from app.models_productivity import TenantExport
-from app.services import platform_service, stock_ledger
+from app.models_productivity import SupportAccessGrant, TenantExport
+from app.services import audit_service, platform_service, stock_ledger
+from app.services.exceptions import ForbiddenError
 from tests.factories import default_warehouse
 
 
@@ -25,6 +29,20 @@ def _now() -> datetime:
 
 def _auth(user) -> dict:
     return {"Authorization": f"Bearer {create_access_token(user.username, user.id, timedelta(minutes=5))}"}
+
+
+@pytest.mark.parametrize(("resource", "private_fields"), [
+    ("users", {"email", "mobile", "username"}),
+    ("profile", {"phone", "contact_name", "contact_mobile", "contact_email", "address", "postal_code"}),
+])
+def test_platform_ordinary_schema_omits_contact_fields(resource, private_fields):
+    from app.main import app
+
+    spec = app.openapi()
+    route = spec["paths"]["/platform/organizations/{organization_id}/" + resource]["get"]
+    schema = route["responses"]["200"]["content"]["application/json"]["schema"]
+    model = schema.get("items", schema)["$ref"].rsplit("/", 1)[-1]
+    assert private_fields.isdisjoint(spec["components"]["schemas"][model]["properties"])
 
 
 def _world(db, slug):
@@ -203,6 +221,249 @@ def test_expired_support_access_stops_working(env):
     assert env.client.get(f"/platform/organizations/{env.a.org.id}/support-view", headers=_auth(env.support)).status_code == 403
 
 
+@pytest.fixture()
+def contacts(env):
+    set_tenant(env.db, None)
+    env.a.org.contact_name = "مسئول نمونه"
+    env.a.org.contact_email = "alpha-contact@example.com"
+    # NANPA 555-0100 through 555-0199 are reserved fictitious phone numbers.
+    env.a.org.contact_mobile = "12025550101"
+    env.a.org.phone = "+1-202-555-0102"
+    env.a.org.address = "نشانی نمونه جهت آزمون"
+    env.a.org.postal_code = "0000000000"
+    env.a.admin.email = "alpha-admin@example.com"
+    env.a.driver.email = "alpha-driver@example.com"
+    env.b.admin.email = "beta-admin@example.com"
+    env.a.admin.mobile = "12025550103"
+    env.b.admin.mobile = "12025550104"
+    env.db.commit()
+    return env
+
+
+def _grant(env, *, user=None, org=None, scope="contacts"):
+    org = org or env.a.org
+    response = env.client.post(
+        f"/platform/organizations/{org.id}/support-access", headers=_auth(env.root),
+        json={"user_id": (user or env.root).id, "scope": scope, "reason": "پیگیری پرونده آزمایشی", "minutes": 30},
+    )
+    assert response.status_code == 200
+    assert response.json()["scope"] == scope
+    return response.json()["id"]
+
+
+def _contacts_url(org):
+    return f"/platform/organizations/{org.id}/support-contacts"
+
+
+def _contact_reads(env):
+    env.db.expire_all()
+    return env.db.query(AuditLog).filter(AuditLog.action == "platform.support_contacts_view").all()
+
+
+@pytest.mark.parametrize("staff", ["root", "support"])
+@pytest.mark.parametrize("has_grant", [False, True])
+def test_ordinary_platform_views_only_serialize_operational_fields(contacts, staff, has_grant):
+    env = contacts
+    user = getattr(env, staff)
+    if has_grant:
+        _grant(env, user=user)
+    headers = _auth(user)
+    base = f"/platform/organizations/{env.a.org.id}"
+    users = env.client.get(f"{base}/users", headers=headers)
+    profile = env.client.get(f"{base}/profile", headers=headers)
+    assert users.status_code == profile.status_code == 200
+    assert users.headers["cache-control"] == profile.headers["cache-control"] == "no-store"
+    assert {row["id"] for row in users.json()} == {env.a.admin.id, env.a.driver.id}
+    assert all(set(row) == {"id", "full_name", "role", "is_active", "driver_code", "city"} for row in users.json())
+    assert set(profile.json()) == {
+        "id", "name", "legal_name", "business_type", "province", "city", "employee_count", "monthly_order_volume",
+        "warehouse_count", "fleet_size", "updated_at", "has_logo",
+    }
+    assert not _contact_reads(env)
+
+
+@pytest.mark.parametrize("scenario", ["none", "expired", "revoked", "other_org", "other_user", "operations", "future"])
+def test_platform_contacts_require_a_current_grant_for_actor_org_and_scope(contacts, scenario):
+    env = contacts
+    grant_id = 1
+    if scenario != "none":
+        grant_id = _grant(env, org=env.b.org if scenario == "other_org" else env.a.org,
+                          user=env.support if scenario == "other_user" else env.root,
+                          scope="operations" if scenario == "operations" else "contacts")
+        if scenario in ("expired", "future"):
+            grant = env.db.get(SupportAccessGrant, grant_id)
+            if scenario == "expired":
+                grant.expires_at = _now() - timedelta(seconds=1)
+            else:
+                grant.created_at = _now() + timedelta(minutes=1)
+            env.db.commit()
+        if scenario == "revoked":
+            response = env.client.post(f"/platform/support-access/{grant_id}/revoke", headers=_auth(env.root))
+            assert response.status_code == 200
+            assert response.json()["scope"] == "contacts" and response.json()["active"] is False
+    response = env.client.get(_contacts_url(env.a.org), headers=_auth(env.root))
+    assert response.status_code == 403
+    assert response.headers["cache-control"] == "no-store"
+    assert set(response.json()) <= {"detail", "code", "retryable", "request_id"}
+    assert env.a.org.contact_email not in response.text and env.a.admin.mobile not in response.text
+    status_check = env.client.head(f"{_contacts_url(env.a.org)}/{grant_id}", headers=_auth(env.root))
+    assert status_check.status_code == 403 and status_check.content == b""
+    assert status_check.headers["cache-control"] == "no-store"
+    assert not _contact_reads(env)
+
+
+@pytest.mark.parametrize("staff", ["root", "support"])
+def test_scoped_contact_read_returns_only_same_org_and_records_reason(contacts, staff, caplog):
+    env = contacts
+    user = getattr(env, staff)
+    grant_id = _grant(env, user=user)
+    headers = _auth(user)
+    response = env.client.get(_contacts_url(env.a.org), headers=headers)
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["organization_id"] == env.a.org.id and data["grant_id"] == grant_id
+    assert data["organization"] == {
+        "contact_name": env.a.org.contact_name, "contact_email": env.a.org.contact_email,
+        "contact_mobile": env.a.org.contact_mobile, "phone": env.a.org.phone,
+    }
+    assert data["users"][0] == {
+        "id": env.a.admin.id, "full_name": env.a.admin.full_name, "email": env.a.admin.email, "mobile": env.a.admin.mobile,
+    }
+    assert {row["id"] for row in data["users"]} == {env.a.admin.id, env.a.driver.id}
+    assert env.b.admin.mobile not in response.text
+    assert env.client.get(_contacts_url(env.b.org), headers=headers).status_code == 403
+    assert env.client.get(f"/platform/organizations/{env.a.org.id}/support-view", headers=headers).status_code == 403
+    [audit] = _contact_reads(env)
+    assert audit.organization_id == audit.target_id == env.a.org.id
+    assert audit.actor_id == user.id and audit.target_type == "organization"
+    assert audit.reason == "پیگیری پرونده آزمایشی"
+    assert audit.details == {"grant_id": grant_id, "scope": "contacts"}
+    assert env.a.org.contact_email not in caplog.text and env.a.admin.mobile not in caplog.text
+
+
+def test_contact_status_checks_only_the_grant_that_authorized_display(contacts):
+    env = contacts
+    headers = _auth(env.root)
+    grant_id = _grant(env)
+    check_url = f"{_contacts_url(env.a.org)}/{grant_id}"
+    status_check = env.client.head(check_url, headers=headers)
+    assert status_check.status_code == 204 and status_check.content == b""
+    assert status_check.headers["cache-control"] == "no-store"
+    replacement_id = _grant(env)
+    assert env.client.post(f"/platform/support-access/{grant_id}/revoke", headers=headers).status_code == 200
+    assert env.client.head(check_url, headers=headers).status_code == 403
+    assert env.client.head(f"{_contacts_url(env.a.org)}/{replacement_id}", headers=headers).status_code == 204
+    assert not _contact_reads(env)
+
+
+def test_contacts_are_withheld_if_grant_expires_during_read(contacts, monkeypatch):
+    env = contacts
+    grant_id = _grant(env)
+    expires_at = env.db.get(SupportAccessGrant, grant_id).expires_at
+    timestamps = iter([expires_at - timedelta(seconds=1), expires_at - timedelta(seconds=1), expires_at])
+    monkeypatch.setattr(platform_service, "_now", lambda: next(timestamps))
+    response = env.client.get(_contacts_url(env.a.org), headers=_auth(env.root))
+    assert response.status_code == 403 and env.a.org.contact_email not in response.text
+    assert not _contact_reads(env)
+
+
+def test_contacts_are_withheld_if_grant_expires_while_audit_is_committed(contacts, monkeypatch):
+    env = contacts
+    grant_id = _grant(env)
+    expires_at = env.db.get(SupportAccessGrant, grant_id).expires_at
+    timestamps = iter([expires_at - timedelta(seconds=1)] * 3 + [expires_at])
+    monkeypatch.setattr(platform_service, "_now", lambda: next(timestamps))
+    response = env.client.get(_contacts_url(env.a.org), headers=_auth(env.root))
+    assert response.status_code == 403 and env.a.org.contact_email not in response.text
+    # The authorized database read was audited before expiry prevented delivering the response.
+    [audit] = _contact_reads(env)
+    assert audit.details["grant_id"] == grant_id
+
+
+def test_contact_response_is_withheld_if_audit_cannot_be_recorded(contacts, monkeypatch):
+    env = contacts
+    _grant(env)
+    original = audit_service.log
+
+    def fail_contact_read(db, actor, action, summary, **kwargs):
+        if action == "platform.support_contacts_view":
+            raise ForbiddenError("ثبت ممیزی در دسترس نیست.")
+        return original(db, actor, action, summary, **kwargs)
+
+    monkeypatch.setattr(audit_service, "log", fail_contact_read)
+    response = env.client.get(_contacts_url(env.a.org), headers=_auth(env.root))
+    assert response.status_code == 403 and env.a.org.contact_email not in response.text
+    assert not _contact_reads(env)
+
+
+@pytest.mark.parametrize("resource", ["contacts", "export"])
+def test_no_sensitive_response_or_log_payload_when_audit_commit_fails(contacts, monkeypatch, caplog, resource):
+    env = contacts
+    _grant(env)
+    action = "platform.support_contacts_view"
+    url = _contacts_url(env.a.org)
+    if resource == "export":
+        from app import tasks
+        monkeypatch.setattr(tasks.export_tenant_task, "delay", lambda *a: None)
+        export_id = _export(env)
+        url = f"/platform/organizations/{env.a.org.id}/exports/{export_id}/download"
+        action = "platform.org_export_download"
+    marker = env.a.org.contact_email
+    commit = env.Session.class_.commit
+
+    def fail_audit_commit(db):
+        if any(isinstance(row, AuditLog) and row.action == action for row in db.new):
+            db.flush()
+            raise SQLAlchemyError(f"Synthetic database diagnostic containing {marker}")
+        return commit(db)
+
+    monkeypatch.setattr(env.Session.class_, "commit", fail_audit_commit)
+    response = env.client.get(url, headers=_auth(env.root))
+    assert response.status_code == 503 and response.headers["cache-control"] == "no-store"
+    assert response.headers["content-type"].startswith("application/json")
+    assert marker not in response.text and marker not in caplog.text
+    assert "Contact release audit failed" in caplog.text
+    assert env.db.query(AuditLog).filter(AuditLog.action == action).count() == 0
+
+
+def test_unexpected_error_on_contact_route_is_generic_and_not_cacheable(contacts, monkeypatch):
+    def fail_read(*args):
+        raise RuntimeError("synthetic internal error")
+
+    monkeypatch.setattr(platform_service, "support_contacts", fail_read)
+    response = TestClient(app, raise_server_exceptions=False).get(_contacts_url(contacts.a.org), headers=_auth(contacts.root))
+    assert response.status_code == 500 and response.headers["cache-control"] == "no-store"
+    assert response.json()["code"] == "server_error" and "synthetic internal error" not in response.text
+
+
+def test_inactive_platform_account_cannot_use_an_existing_contact_grant(contacts):
+    env = contacts
+    _grant(env, user=env.support)
+    headers = _auth(env.support)
+    env.support.is_active = False
+    env.db.commit()
+    response = env.client.get(_contacts_url(env.a.org), headers=headers)
+    assert response.status_code == 401 and env.a.org.contact_email not in response.text
+    assert not _contact_reads(env)
+
+
+def test_org_admin_keeps_access_to_own_profile_and_staff_contacts(contacts):
+    env = contacts
+    # The tenant profile validates domestic phone formats. Use email for this profile check.
+    env.a.org.phone = None
+    env.a.org.contact_mobile = None
+    env.db.commit()
+    headers = _auth(env.a.admin)
+    profile = env.client.get("/organization/profile", headers=headers)
+    users = env.client.get("/users/", headers=headers)
+    assert profile.status_code == users.status_code == 200
+    assert profile.json()["contact_email"] == env.a.org.contact_email
+    assert {row["email"] for row in users.json()} == {env.a.admin.email, env.a.driver.email}
+    assert next(row for row in users.json() if row["id"] == env.a.admin.id)["mobile"] == env.a.admin.mobile
+    assert env.client.get(_contacts_url(env.a.org), headers=headers).status_code == 403
+    assert env.client.get(f"/users/{env.b.admin.id}", headers=headers).status_code == 404
+
+
 # ---------------------------------------------------------------------------
 # پرچم قابلیت
 # ---------------------------------------------------------------------------
@@ -247,8 +508,15 @@ def test_export_contains_only_this_organization_and_no_secrets(env, monkeypatch)
     export_id = _export(env)
     url = f"/platform/organizations/{env.a.org.id}/exports/{export_id}/download"
     assert env.client.get(url, headers=_auth(env.support)).status_code == 403
+    assert env.client.get(url, headers=_auth(env.root)).status_code == 403
+    _grant(env, scope="operations")
+    _grant(env, org=env.b.org)
+    _grant(env, user=env.support)
+    assert env.client.get(url, headers=_auth(env.support)).status_code == 403
+    assert env.client.get(url, headers=_auth(env.root)).status_code == 403
+    grant_id = _grant(env)
     res = env.client.get(url, headers=_auth(env.root))
-    assert res.status_code == 200
+    assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
     archive = zipfile.ZipFile(io.BytesIO(res.content))
     assert {"orders.csv", "users.csv", "customers.csv"} <= set(archive.namelist())
     rows = list(csv.DictReader(io.StringIO(archive.read("users.csv").decode("utf-8-sig"))))
@@ -256,6 +524,33 @@ def test_export_contains_only_this_organization_and_no_secrets(env, monkeypatch)
     assert "hash-secret" not in b"".join(archive.read(n) for n in archive.namelist()).decode("utf-8", "ignore")
     assert all(r["organization_id"] == str(env.a.org.id) for r in csv.DictReader(io.StringIO(archive.read("orders.csv").decode("utf-8-sig"))))
     assert env.client.get(f"/platform/organizations/{env.b.org.id}/exports/{export_id}/download", headers=_auth(env.root)).status_code == 404
+    [download] = env.db.query(AuditLog).filter(AuditLog.action == "platform.org_export_download").all()
+    assert download.organization_id == env.a.org.id and download.actor_id == env.root.id
+    assert download.reason == "پیگیری پرونده آزمایشی" and download.details["grant_id"] == grant_id
+    assert env.client.post(f"/platform/support-access/{grant_id}/revoke", headers=_auth(env.root)).status_code == 200
+    assert env.client.get(url, headers=_auth(env.root)).status_code == 403
+
+
+def test_preexisting_zip_requires_a_current_contact_grant(contacts):
+    env = contacts
+    marker = env.a.admin.mobile
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("users.csv", f"id,mobile\n{env.a.admin.id},{marker}\n")
+    path = storage.save(f"exports/{env.a.org.id}/legacy-export.zip", archive.getvalue())
+    row = TenantExport(organization_id=env.a.org.id, status="done", path=path, finished_at=_now() - timedelta(days=1))
+    env.db.add(row)
+    env.db.commit()
+    url = f"/platform/organizations/{env.a.org.id}/exports/{row.id}/download"
+    headers = _auth(env.root)
+    _grant(env, scope="operations")
+    denied = env.client.get(url, headers=headers)
+    assert denied.status_code == 403 and denied.headers["cache-control"] == "no-store"
+    assert marker not in denied.text
+    _grant(env)
+    result = env.client.get(url, headers=headers)
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    assert result.content == archive.getvalue()
 
 
 def _deprovision(env, slug="alpha"):

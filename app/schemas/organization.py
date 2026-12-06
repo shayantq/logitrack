@@ -148,6 +148,14 @@ class OrganizationRequestResponse(OrganizationProfileFields):
     # برای نمایش؛ مقادیر قدیمی‌تر ممکن است با اعتبارسنجی جدید نخوانند
     contact_email: Optional[str] = None
 
+    @model_validator(mode="after")
+    def _hide_approved_contact(self):
+        # After approval the applicant's contacts are also organization and employee data.
+        if self.status == "approved" or self.organization_id is not None:
+            self.contact_name = self.contact_mobile = self.contact_email = None
+            self.phone = self.address = self.postal_code = None
+        return self
+
 
 class OrganizationRequestApprove(BaseModel):
     slug: Slug = Field(examples=['qazvin-shop'])
@@ -217,7 +225,7 @@ class OrganizationApproved(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# پروفایل سازمان (برای ادمین سازمان و کارکنان پلتفرم)
+# پروفایل اعضای سازمان
 # ---------------------------------------------------------------------------
 class OrganizationProfileUpdate(OrganizationProfileFields):
     name: Optional[Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)]] = None

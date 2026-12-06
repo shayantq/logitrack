@@ -3,11 +3,13 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from app.models import RoleEnum
 from app.schemas.base import BaseModelWithDateFormatting
 
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 Slug = Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)]
 PlanId = Literal["trial", "basic", "pro", "enterprise"]
+SupportScope = Literal["operations", "contacts"]
 
 
 class ReasonIn(BaseModel):
@@ -45,6 +47,7 @@ class GrantIn(BaseModel):
     user_id: int = Field(gt=0)
     reason: Reason
     minutes: int = Field(60, ge=1, le=240)
+    scope: SupportScope = "operations"
 
 
 class GrantOut(BaseModelWithDateFormatting):
@@ -52,6 +55,7 @@ class GrantOut(BaseModelWithDateFormatting):
     organization_id: int
     user_id: int
     user_name: Optional[str] = None
+    scope: SupportScope
     reason: str
     expires_at: datetime
     revoked_at: Optional[datetime] = None
@@ -72,6 +76,52 @@ class SupportView(BaseModelWithDateFormatting):
     organization_id: int
     expires_at: datetime
     orders: list[SupportOrder]
+
+
+class PlatformOrganizationUser(BaseModel):
+    id: int
+    full_name: Optional[str] = None
+    role: RoleEnum
+    is_active: bool
+    driver_code: Optional[str] = None
+    city: Optional[str] = None
+
+
+class PlatformOrganizationProfile(BaseModelWithDateFormatting):
+    id: int
+    name: str
+    legal_name: Optional[str] = None
+    business_type: Optional[str] = None
+    province: Optional[str] = None
+    city: Optional[str] = None
+    employee_count: Optional[str] = None
+    monthly_order_volume: Optional[str] = None
+    warehouse_count: Optional[int] = None
+    fleet_size: Optional[int] = None
+    updated_at: Optional[datetime] = None
+    has_logo: bool
+
+
+class OrganizationContact(BaseModel):
+    contact_name: Optional[str] = None
+    phone: Optional[str] = None
+    contact_mobile: Optional[str] = None
+    contact_email: Optional[str] = None
+
+
+class EmployeeContact(BaseModel):
+    id: int
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    mobile: Optional[str] = None
+
+
+class SupportContacts(BaseModelWithDateFormatting):
+    organization_id: int
+    grant_id: int
+    expires_at: datetime
+    organization: OrganizationContact
+    users: list[EmployeeContact]
 
 
 class FlagIn(BaseModel):

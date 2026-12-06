@@ -268,7 +268,7 @@ def platform_driver_ratings(db: Session, user: User, organization_id: int) -> li
     out = []
     for d in drivers:
         rating, by_source = commission_service.weighted_rating(db, d.id)
-        out.append({"driver_id": d.id, "driver_name": d.full_name or d.username, "driver_code": d.driver_code,
+        out.append({"driver_id": d.id, "driver_name": d.full_name or d.driver_code or f"راننده {d.id}", "driver_code": d.driver_code,
                     "driver_status": d.driver_status, "rating": rating, "by_source": by_source,
                     "deliveries": commission_service.delivered_count(db, d.id)})
     return out

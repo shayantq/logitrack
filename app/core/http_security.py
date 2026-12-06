@@ -14,11 +14,12 @@ from pathlib import Path
 
 from app.core.site_metadata import SITE_ORIGIN
 
-# رمزها، کدها و توکن لینک‌ها نباید در هیچ کشی بمانند
+# رمزها، توکن‌ها و پاسخ‌های حساس پلتفرم نباید در کش مرورگر یا پراکسی بمانند
 NO_STORE_PREFIXES = (
     "/auth", "/demo", "/public/tickets", "/users/me/password",
     "/driver-signup", "/driver-onboarding", "/driver/profile", "/driver/requests", "/drivers", "/driver-requests",
     "/internal/metrics", "/platform/operations",
+    "/platform/organizations/", "/platform/organization-requests", "/platform/support-access",
 )
 
 # دوربین برای عکس مدارک و اسکن بارکد، میکروفون برای ویدیوی احراز هویت، موقعیت برای راننده

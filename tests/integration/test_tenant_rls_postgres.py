@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from threading import Barrier, Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +13,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
@@ -28,6 +29,7 @@ from app.models import (
     AuditLog, DomainEvent, EpcisReceipt, Inventory, Order, OrderItem, Organization, OutboundMessage, PasswordReset,
     Product, RoleEnum, User, Warehouse,
 )
+from app.models_productivity import SupportAccessGrant
 from app.schemas.organization import OrganizationRequestCreate
 from app.services import messaging, organization_request_service, session_service, user_service
 from app.services.exceptions import ConflictError
@@ -374,3 +376,65 @@ def test_platform_scope_follows_verified_mfa(rls_db, monkeypatch):
         organizations = client.get("/platform/organizations", headers=headers)
         assert organizations.status_code == 200
         assert {a.id, b.id}.issubset({org["id"] for org in organizations.json()})
+
+        base = f"/platform/organizations/{a.id}"
+        contact_url = f"{base}/support-contacts"
+        assert client.get(contact_url, headers=headers).status_code == 403
+        me = client.get("/users/me", headers=headers).json()
+        grant_body = {
+            "user_id": me["id"], "reason": "Synthetic contact review", "scope": "contacts",
+        }
+        grant = client.post(f"{base}/support-access", headers=headers, json=grant_body)
+        assert grant.status_code == 200 and grant.json()["scope"] == "contacts"
+        contacts = client.get(contact_url, headers=headers)
+        assert contacts.status_code == 200
+        assert {user["email"] for user in contacts.json()["users"]} == {f"{a.username}@example.com"}
+        assert client.get(f"/platform/organizations/{b.id}/support-contacts", headers=headers).status_code == 403
+        assert client.get(f"{base}/support-view", headers=headers).status_code == 403
+        grant_id = grant.json()["id"]
+        assert contacts.json()["grant_id"] == grant_id
+        assert client.head(f"{contact_url}/{grant_id}", headers=headers).status_code == 204
+        assert client.post(f"/platform/support-access/{grant_id}/revoke", headers=headers).status_code == 200
+        assert client.get(contact_url, headers=headers).status_code == 403
+        assert client.head(f"{contact_url}/{grant_id}", headers=headers).status_code == 403
+        racing_grant = client.post(f"{base}/support-access", headers=headers, json=grant_body)
+        assert racing_grant.status_code == 200
+        _assert_contact_read_observes_concurrent_revocation(
+            sessions, client, headers, contact_url, racing_grant.json()["id"], me["id"],
+        )
+    with sessions() as db:
+        set_tenant(db, a.id)
+        [audit] = db.query(AuditLog).filter(AuditLog.action == "platform.support_contacts_view").all()
+        assert audit.actor_id == me["id"] and audit.reason == "Synthetic contact review"
+
+
+def _assert_contact_read_observes_concurrent_revocation(sessions, client, headers, contact_url, grant_id, user_id):
+    read_started = Event()
+    reader_pid = None
+
+    def observe_lock_query(conn, cursor, statement, params, context, executemany):
+        nonlocal reader_pid
+        if "FOR UPDATE OF support_access_grants" in statement:
+            reader_pid = conn.connection.driver_connection.info.backend_pid
+            read_started.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, sessions() as revoker:
+        set_system_scope(revoker)
+        engine = revoker.get_bind()
+        holder_pid = revoker.scalar(text("SELECT pg_backend_pid()"))
+        row = revoker.query(SupportAccessGrant).filter_by(id=grant_id).with_for_update().one()
+        row.revoked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        row.revoked_by_id = user_id
+        revoker.flush()
+        event.listen(engine, "before_cursor_execute", observe_lock_query)
+        try:
+            read = pool.submit(client.get, contact_url, headers=headers)
+            assert read_started.wait(5), "contact read did not issue the grant lock query"
+            deadline = monotonic() + 5
+            while holder_pid not in revoker.scalar(text("SELECT pg_blocking_pids(:pid)"), {"pid": reader_pid}):
+                assert monotonic() < deadline, "contact read did not wait for concurrent revocation"
+                sleep(0.01)
+        finally:
+            revoker.commit()
+            event.remove(engine, "before_cursor_execute", observe_lock_query)
+        assert read.result(timeout=5).status_code == 403

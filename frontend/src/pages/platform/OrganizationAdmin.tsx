@@ -2,11 +2,12 @@
  * مدیریت یک سازمان برای ادمین پلتفرم: پلن، تعلیق، دسترسی موقت پشتیبانی، خروجی داده و خروج سازمان.
  * عملیات حساس شناسه سازمان را به‌صورت تایپی می‌خواهد و همه با دلیل در گزارش فعالیت می‌ماند.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { api, authFetch, errorMessage, unwrap, type Schemas } from "@/api/client";
 import { useMe } from "@/auth/AuthContext";
+import { tokenStore } from "@/auth/session";
 import { useToast } from "@/components/Toast";
 import { faDate, faNumber, faShortDateTime } from "@/lib/format";
 import { promptDialog } from "@/ui/dialogs";
@@ -15,6 +16,7 @@ import { Badge, Button, Select, Skeleton } from "@/ui/primitives";
 
 type Org = Schemas["OrganizationStats"];
 type PlanId = Schemas["PlanIn"]["plan_id"];
+type SupportScope = Schemas["GrantOut"]["scope"];
 const PLANS: [PlanId, string][] = [["trial", "آزمایشی"], ["basic", "پایه"], ["pro", "حرفه‌ای"], ["enterprise", "سازمانی"]];
 
 type Export = Schemas["ExportOut"];
@@ -30,11 +32,25 @@ export function OrganizationAdmin({ org, onClose }: { org: Org | null; onClose: 
   const queryClient = useQueryClient();
   const id = org?.id ?? 0;
   const [plan, setPlan] = useState<PlanId | "">("");
+  const downloadRequest = useRef<AbortController | null>(null);
   const open = org !== null;
   const summary = useQuery({ queryKey: ["org-plan", id], queryFn: () => unwrap(api.GET("/platform/organizations/{organization_id}/plan", { params: { path: { organization_id: id } } })), enabled: open });
   const grants = useQuery({ queryKey: ["org-grants", id], queryFn: () => unwrap(api.GET("/platform/organizations/{organization_id}/support-access", { params: { path: { organization_id: id } } })), enabled: open });
   const exportsList = useQuery({ queryKey: ["org-exports", id], queryFn: () => unwrap(api.GET("/platform/organizations/{organization_id}/exports", { params: { path: { organization_id: id } } })), enabled: open, refetchInterval: 15_000 });
   const path = { params: { path: { organization_id: id } } };
+  useEffect(() => {
+    let revision = tokenStore.revision();
+    const unsubscribe = tokenStore.subscribe(() => {
+      if (tokenStore.revision() === revision) return;
+      revision = tokenStore.revision();
+      downloadRequest.current?.abort();
+    });
+    return () => {
+      unsubscribe();
+      downloadRequest.current?.abort();
+      downloadRequest.current = null;
+    };
+  }, [id, me.id]);
   const refresh = () => { for (const key of ["org-plan", "org-grants", "org-exports", "platform-orgs"]) queryClient.invalidateQueries({ queryKey: [key] }); };
   const run = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
@@ -56,9 +72,9 @@ export function OrganizationAdmin({ org, onClose }: { org: Org | null; onClose: 
     const reason = await askReason("تغییر پلن");
     if (reason?.trim() && plan) run.mutate(() => unwrap(api.PUT("/platform/organizations/{organization_id}/plan", { ...path, body: { plan_id: plan, reason: reason.trim() } })));
   };
-  const grant = async () => {
-    const reason = await askReason("دسترسی موقت پشتیبانی (۶۰ دقیقه)");
-    if (reason?.trim()) run.mutate(() => unwrap(api.POST("/platform/organizations/{organization_id}/support-access", { ...path, body: { user_id: me.id, reason: reason.trim(), minutes: 60 } })));
+  const grant = async (scope: SupportScope) => {
+    const reason = await askReason(scope === "contacts" ? "دسترسی موقت به اطلاعات تماس (۶۰ دقیقه)" : "دسترسی موقت پشتیبانی (۶۰ دقیقه)");
+    if (reason?.trim()) run.mutate(() => unwrap(api.POST("/platform/organizations/{organization_id}/support-access", { ...path, body: { user_id: me.id, reason: reason.trim(), minutes: 60, scope } })));
   };
   const startExport = async () => {
     const reason = await askReason("خروجی کامل داده سازمان");
@@ -69,12 +85,28 @@ export function OrganizationAdmin({ org, onClose }: { org: Org | null; onClose: 
     if (reason?.trim()) run.mutate(() => unwrap(api.POST("/platform/organizations/{organization_id}/exports/{export_id}/retry", { params: { path: { organization_id: id, export_id: exportId } }, body: { reason: reason.trim() } })));
   };
   const download = async (exportId: number) => {
-    const res = await authFetch(`/platform/organizations/${id}/exports/${exportId}/download`);
-    if (!res.ok) return toast.error("فایل در دسترس نیست.");
-    const url = URL.createObjectURL(await res.blob());
-    const a = document.createElement("a");
-    a.href = url; a.download = `organization-${id}-export-${exportId}.zip`; a.click();
-    URL.revokeObjectURL(url);
+    if (downloadRequest.current) return;
+    const request = new AbortController();
+    const revision = tokenStore.revision();
+    downloadRequest.current = request;
+    try {
+      const res = await authFetch(`/platform/organizations/${id}/exports/${exportId}/download`, {
+        cache: "no-store", signal: request.signal,
+      });
+      if (request.signal.aborted) return;
+      if (res.status === 403) return toast.error("برای دریافت این فایل، دسترسی موقت اطلاعات تماس همین سازمان لازم است.");
+      if (!res.ok) return toast.error("فایل در دسترس نیست.");
+      const blob = await res.blob();
+      if (request.signal.aborted || tokenStore.revision() !== revision) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `organization-${id}-export-${exportId}.zip`; a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      if (!request.signal.aborted) toast.error("فایل در دسترس نیست.");
+    } finally {
+      if (downloadRequest.current === request) downloadRequest.current = null;
+    }
   };
   const deprovision = async () => {
     const reason = await askReason(`خروج «${org?.name}»`);
@@ -115,11 +147,15 @@ export function OrganizationAdmin({ org, onClose }: { org: Org | null; onClose: 
             <h4 className="font-bold">دسترسی موقت پشتیبانی</h4>
             <ul className="space-y-1">{(grants.data ?? []).map(g => (
               <li key={g.id} className="flex flex-wrap items-center gap-2">
-                <Badge tone={g.active ? "warning" : "muted"}>{g.active ? "فعال" : "پایان‌یافته"}</Badge>{g.user_name} — {g.reason} — تا {faShortDateTime(g.expires_at)}
+                <Badge tone={g.active ? "warning" : "muted"}>{g.active ? "فعال" : "پایان‌یافته"}</Badge>
+                <span>{g.scope === "contacts" ? "اطلاعات تماس" : "نمای عملیات"} · {g.user_name} — {g.reason} — تا {faShortDateTime(g.expires_at)}</span>
                 {g.active && <Button size="sm" variant="ghost" onClick={() => run.mutate(() => unwrap(api.POST("/platform/support-access/{grant_id}/revoke", { params: { path: { grant_id: g.id } } })))} data-testid="grant-revoke">لغو</Button>}
               </li>
             ))}</ul>
-            <Button size="sm" variant="secondary" onClick={grant} data-testid="grant-create">دسترسی برای خودم (۶۰ دقیقه)</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" onClick={() => grant("operations")} data-testid="grant-create">دسترسی به نمای عملیات</Button>
+              <Button size="sm" variant="secondary" onClick={() => grant("contacts")} data-testid="contact-grant-create">دسترسی به اطلاعات تماس</Button>
+            </div>
           </section>
 
           <section className="space-y-2" data-testid="org-exports">

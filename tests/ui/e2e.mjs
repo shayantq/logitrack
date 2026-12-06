@@ -4,6 +4,7 @@
 //   استفاده:  node e2e.mjs http://localhost:8002   (داده می‌نویسد — فقط روی استک تست)
 import { appendFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { verifyPlatformContactAccess } from "./platform-contact-access.mjs";
 import { waitForPageCondition } from "./wait-for-page-condition.mjs";
 
 const BASE = process.argv[2] || "http://localhost:8001";
@@ -372,6 +373,9 @@ await session("platform", "superadmin", "superadmin123", async page => {
   await page.waitForSelector("[data-testid=requests-table] tbody tr");
   await page.locator("[data-testid=requests-table] tbody tr").first().click();
   check("platform", "request review form visible", (await page.locator("#approve-form").count()) === 1);
+  await page.goto(new URL("/app/platform", BASE).href);
+  await page.waitForSelector("[data-testid=orgs-table] tbody tr");
+  await verifyPlatformContactAccess(page, BASE, await sessionBearer(page), label => check("platform-contacts", label, true));
 });
 
 // ---------------- مرحله ۶: ثبت‌نام راننده با لینک دعوت ← مدارک ← تأیید ادمین ----------------

@@ -19,15 +19,16 @@ import zipfile
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core import storage
 from app.database import Base
-from app.models import AuthSession, Customer, Order, Organization, Ticket, TicketMessage, User, Warehouse
+from app.models import AuditLog, AuthSession, Customer, Order, Organization, Ticket, TicketMessage, User, Warehouse
 from app.models_productivity import DeliveryEvidence, DeliveryEvidenceEvent, DeliveryEvidenceNote, FeatureFlag, OutboundMessage, PlanChange, SupportAccessGrant, TenantExport
+from app.schemas.platform_ops import SupportScope
 from app.services import audit_service
-from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
+from app.services.exceptions import ConflictError, DomainError, ForbiddenError, NotFoundError
 
 # همان سقف‌های frontend/src/pages/public/content/pricing.ts
 PLANS = {
@@ -40,6 +41,7 @@ RESOURCE_LABELS = {"warehouses": "انبار", "drivers": "راننده", "order
 DOWNGRADE_GRACE = timedelta(days=14)
 NEAR_LIMIT = 0.8
 SUPPORT_MAX_MINUTES = 240
+CONTACT_GRANT_ACTION = "platform.support_contact_grant"
 DEPROVISION_GRACE = timedelta(days=30)
 EXPORT_VALID = timedelta(days=30)
 EXPORT_LEASE_MARGIN = timedelta(seconds=60)
@@ -78,8 +80,10 @@ def _confirm(org: Organization, confirm_slug: str | None) -> None:
         raise ConflictError(f"برای تأیید، شناسه سازمان ({org.slug}) را دقیق بنویسید.")
 
 
-def _audit(db: Session, user: User, action: str, summary: str, org: Organization, reason: str | None = None) -> None:
-    audit_service.log(db, user, action, summary[:500], target_type="organization", target_id=org.id, target_label=org.name, organization_id=org.id, reason=reason)
+def _audit(db: Session, user: User, action: str, summary: str, org: Organization, reason: str | None = None,
+           *, details: dict | None = None) -> None:
+    audit_service.log(db, user, action, summary[:500], target_type="organization", target_id=org.id, target_label=org.name,
+                      organization_id=org.id, reason=reason, details=details)
 
 
 # ---------------------------------------------------------------------------
@@ -184,55 +188,146 @@ def change_plan(db: Session, user: User, organization_id: int, plan_id: str, rea
 # ---------------------------------------------------------------------------
 # دسترسی موقت پشتیبانی
 # ---------------------------------------------------------------------------
-def _grant_out(db: Session, row: SupportAccessGrant) -> dict:
+def _contact_scope_exists():
+    # The immutable grant issuance event records the explicit scope without broadening legacy grants.
+    return select(AuditLog.id).where(
+        AuditLog.action == CONTACT_GRANT_ACTION,
+        AuditLog.target_type == "support_access_grant",
+        AuditLog.target_id == SupportAccessGrant.id,
+        AuditLog.organization_id == SupportAccessGrant.organization_id,
+    ).correlate(SupportAccessGrant).exists()
+
+
+def _grant_out(db: Session, row: SupportAccessGrant, scope: SupportScope) -> dict:
     user = db.get(User, row.user_id)
-    return {"id": row.id, "organization_id": row.organization_id, "user_id": row.user_id, "user_name": (user.full_name or user.username) if user else None, "reason": row.reason,
+    return {"id": row.id, "organization_id": row.organization_id, "user_id": row.user_id, "user_name": (user.full_name or user.username) if user else None,
+            "scope": scope, "reason": row.reason,
             "expires_at": row.expires_at, "revoked_at": row.revoked_at, "created_at": row.created_at, "active": row.revoked_at is None and row.expires_at > _now()}
 
 
-def grant_access(db: Session, user: User, organization_id: int, target_user_id: int, reason: str, minutes: int) -> dict:
+def grant_access(db: Session, user: User, organization_id: int, target_user_id: int, reason: str, minutes: int,
+                 scope: SupportScope = "operations") -> dict:
     org = _org(db, organization_id)
     target = db.get(User, target_user_id)
-    if target is None or target.organization_id is not None:
-        raise ConflictError("دسترسی فقط به کارکنان پلتفرم داده می‌شود.")
+    if target is None or target.organization_id is not None or not target.is_active:
+        raise ConflictError("دسترسی فقط به کارکنان فعال پلتفرم داده می‌شود.")
     if not 1 <= minutes <= SUPPORT_MAX_MINUTES:
         raise ConflictError(f"مدت دسترسی باید بین ۱ تا {SUPPORT_MAX_MINUTES} دقیقه باشد.")
-    row = SupportAccessGrant(organization_id=org.id, user_id=target.id, reason=reason, granted_by_id=user.id, created_at=_now(), expires_at=_now() + timedelta(minutes=minutes))
+    now = _now()
+    row = SupportAccessGrant(organization_id=org.id, user_id=target.id, reason=reason, granted_by_id=user.id,
+                             created_at=now, expires_at=now + timedelta(minutes=minutes))
     db.add(row)
-    _audit(db, user, "platform.support_grant", f"دسترسی موقت پشتیبانی به سازمان «{org.name}» برای {minutes} دقیقه", org, reason)
+    if scope == "contacts":
+        db.flush()
+        audit_service.log(db, user, CONTACT_GRANT_ACTION, "اعطای دسترسی موقت به اطلاعات تماس سازمان",
+                          target_type="support_access_grant", target_id=row.id, organization_id=org.id,
+                          reason=reason, details={"scope": scope, "user_id": target.id})
+    else:
+        _audit(db, user, "platform.support_grant", f"دسترسی موقت پشتیبانی به سازمان «{org.name}» برای {minutes} دقیقه", org, reason)
     db.commit()
-    return _grant_out(db, row)
+    return _grant_out(db, row, scope)
 
 
 def revoke_access(db: Session, user: User, grant_id: int) -> dict:
-    row = db.get(SupportAccessGrant, grant_id)
-    if row is None:
+    result = db.query(SupportAccessGrant, _contact_scope_exists()).filter(SupportAccessGrant.id == grant_id) \
+        .with_for_update(of=SupportAccessGrant).first()
+    if result is None:
         raise NotFoundError("این دسترسی یافت نشد.")
+    row, can_view_contacts = result
     if row.revoked_at is not None:
         raise ConflictError("این دسترسی قبلاً لغو شده است.")
     row.revoked_at, row.revoked_by_id = _now(), user.id
-    _audit(db, user, "platform.support_revoke", "دسترسی موقت پشتیبانی لغو شد", _org(db, row.organization_id))
+    _audit(db, user, "platform.support_revoke", "دسترسی موقت پشتیبانی لغو شد", _org(db, row.organization_id),
+           details={"grant_id": row.id})
     db.commit()
-    return _grant_out(db, row)
+    return _grant_out(db, row, "contacts" if can_view_contacts else "operations")
 
 
 def list_grants(db: Session, organization_id: int) -> list[dict]:
-    rows = db.query(SupportAccessGrant).filter(SupportAccessGrant.organization_id == organization_id).order_by(SupportAccessGrant.id.desc()).limit(50).all()
-    return [_grant_out(db, r) for r in rows]
+    rows = db.query(SupportAccessGrant, _contact_scope_exists()).filter(SupportAccessGrant.organization_id == organization_id) \
+        .order_by(SupportAccessGrant.id.desc()).limit(50).all()
+    return [_grant_out(db, row, "contacts" if can_view_contacts else "operations") for row, can_view_contacts in rows]
+
+
+def _active_support_grant(
+    db: Session, user: User, organization_id: int, scope: SupportScope, *, grant_id: int | None = None,
+) -> SupportAccessGrant:
+    now = _now()
+    contact_scope = _contact_scope_exists()
+    query = db.query(SupportAccessGrant).filter(
+        SupportAccessGrant.organization_id == organization_id, SupportAccessGrant.user_id == user.id,
+        SupportAccessGrant.revoked_at.is_(None), SupportAccessGrant.created_at <= now, SupportAccessGrant.expires_at > now,
+        contact_scope if scope == "contacts" else ~contact_scope,
+    )
+    if grant_id is None:
+        # Serialize a sensitive read and its audit commit with revocation of that grant.
+        query = query.with_for_update(of=SupportAccessGrant)
+    else:
+        # The status check has no sensitive payload and only validates the grant already used.
+        query = query.filter(SupportAccessGrant.id == grant_id)
+    grant = query.order_by(SupportAccessGrant.expires_at.desc(), SupportAccessGrant.id.desc()).first()
+    if grant is None or grant.expires_at <= _now():
+        if scope == "contacts":
+            raise ForbiddenError("برای اطلاعات تماس این سازمان، دسترسی موقت با محدودهٔ اطلاعات تماس لازم است.")
+        raise ForbiddenError("دسترسی موقت معتبری برای این سازمان ندارید.")
+    return grant
+
+
+def check_contact_grant(db: Session, user: User, organization_id: int, grant_id: int) -> None:
+    _active_support_grant(db, user, organization_id, "contacts", grant_id=grant_id)
+
+
+def _ensure_contact_grant_unexpired(expires_at: datetime) -> None:
+    if expires_at <= _now():
+        raise ForbiddenError("مهلت دسترسی به اطلاعات تماس این سازمان پایان یافته است.")
+
+
+def _record_contact_release(
+    db: Session, user: User, org: Organization, grant: SupportAccessGrant, action: str, summary: str,
+    *, export_id: int | None = None,
+) -> None:
+    expires_at = grant.expires_at
+    _ensure_contact_grant_unexpired(expires_at)
+    details = {"grant_id": grant.id, "scope": "contacts"}
+    if export_id is not None:
+        details["export_id"] = export_id
+    try:
+        _audit(db, user, action, summary, org, grant.reason, details=details)
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        # SQL errors may include bound values such as the free-text support reason.
+        logger.warning("Contact release audit failed (%s): %s", action, type(exc).__name__)
+        raise DomainError("ثبت ممیزی در دسترس نیست؛ دوباره تلاش کنید.", status_code=503) from None
+    _ensure_contact_grant_unexpired(expires_at)
 
 
 def support_view(db: Session, user: User, organization_id: int) -> dict:
     """نمای فقط‌خواندنی با دسترسی معتبر. هر مشاهده در گزارش فعالیت همان سازمان می‌ماند و داده تماس مشتری برنمی‌گردد."""
     org = _org(db, organization_id)
-    grant = db.query(SupportAccessGrant).filter(SupportAccessGrant.organization_id == org.id, SupportAccessGrant.user_id == user.id,
-                                                SupportAccessGrant.revoked_at.is_(None), SupportAccessGrant.expires_at > _now()).first()
-    if grant is None:
-        raise ForbiddenError("دسترسی موقت معتبری برای این سازمان ندارید.")
+    grant = _active_support_grant(db, user, org.id, "operations")
     rows = db.query(Order).filter(Order.organization_id == org.id).execution_options(skip_tenant_filter=True).order_by(Order.id.desc()).limit(100).all()
     _audit(db, user, "platform.support_view", f"مشاهده نمای پشتیبانی سازمان «{org.name}»", org, grant.reason)
     db.commit()
     return {"organization_id": org.id, "expires_at": grant.expires_at, "orders": [
         {"id": o.id, "tracking_code": o.tracking_code, "status": o.status, "stock_state": o.stock_state, "destination_city": o.destination_city, "created_at": o.created_at} for o in rows]}
+
+
+def support_contacts(db: Session, user: User, organization_id: int) -> dict:
+    grant = _active_support_grant(db, user, organization_id, "contacts")
+    org = _org(db, organization_id)
+    rows = db.query(User.id, User.full_name, User.email, User.mobile) \
+        .filter(User.organization_id == org.id).order_by(User.id).all()
+    data = {
+        "organization_id": org.id,
+        "grant_id": grant.id,
+        "expires_at": grant.expires_at,
+        "organization": {"contact_name": org.contact_name, "phone": org.phone,
+                         "contact_mobile": org.contact_mobile, "contact_email": org.contact_email},
+        "users": [dict(row._mapping) for row in rows],
+    }
+    _record_contact_release(db, user, org, grant, "platform.support_contacts_view", "مشاهدهٔ اطلاعات تماس سازمان و کارکنان")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -436,11 +531,13 @@ def export_file(db: Session, user: User, organization_id: int, export_id: int):
     row = db.query(TenantExport).filter(TenantExport.id == export_id, TenantExport.organization_id == organization_id).first()
     if row is None or row.status != "done" or not row.path:
         raise NotFoundError("این خروجی آماده نیست.")
+    # Historical and newly built exports can both contain employees' contacts.
+    grant = _active_support_grant(db, user, organization_id, "contacts")
     path = storage.path_of(row.path)
     if path is None:
         raise NotFoundError("فایل این خروجی دیگر موجود نیست.")
-    _audit(db, user, "platform.org_export_download", "دریافت فایل خروجی سازمان", _org(db, organization_id))
-    db.commit()
+    _record_contact_release(db, user, _org(db, organization_id), grant, "platform.org_export_download", "دریافت فایل خروجی سازمان",
+                            export_id=row.id)
     return path
 
 

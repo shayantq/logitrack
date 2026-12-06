@@ -266,6 +266,7 @@ def test_approve_creates_organization_with_profile_and_admin(env):
     profile = client.get("/organization/profile", headers={"Authorization": f"Bearer {token}"}).json()
     assert profile["legal_name"] == "شرکت بازرگانی نمونه"
     assert profile["monthly_order_volume"] == "100-1000"
+    assert profile["contact_email"] == "owner@example.com"
     assert re.fullmatch(r"952[0-9]{9}", org.gs1_sample_prefix)
     assert client.get("/users/me", headers={"Authorization": f"Bearer {token}"}).json()["gs1_sample_notice"] == org.gs1_sample_prefix
 
@@ -276,6 +277,24 @@ def test_approve_creates_organization_with_profile_and_admin(env):
     again = client.post(f"/platform/organization-requests/{request_id}/approve", json={"slug": "other"},
                         headers=_auth(platform_admin))
     assert again.status_code == 400
+
+
+def test_approved_intake_no_longer_returns_contact_copied_to_the_organization(env):
+    client, db, platform_admin, support, *_ = env
+    assert _submit(client).status_code == 201
+    request_id = db.query(OrganizationRequest).one().id
+    url = f"/platform/organization-requests/{request_id}"
+    pending = client.get(url, headers=_auth(support))
+    assert pending.status_code == 200 and pending.json()["contact_email"] == "owner@example.com"
+    assert client.post(f"{url}/approve", json={"slug": "contact-privacy"}, headers=_auth(platform_admin)).status_code == 200
+    detail = client.get(url, headers=_auth(support))
+    listing = client.get("/platform/organization-requests?status=approved", headers=_auth(support))
+    assert detail.status_code == listing.status_code == 200
+    assert detail.headers["cache-control"] == listing.headers["cache-control"] == "no-store"
+    assert detail.json() == listing.json()[0]
+    saved = detail.json()
+    assert saved["status"] == "approved" and saved["organization_id"]
+    assert all(saved[field] is None for field in ("contact_email", "contact_mobile", "contact_name", "phone", "address", "postal_code"))
 
 
 def test_new_and_existing_organizations_get_unique_sample_codes_and_admin_notices(env, monkeypatch):
@@ -368,7 +387,7 @@ def test_profile_read_by_members_and_edited_only_by_org_admin(env):
     assert client.put("/organization/profile", json={"postal_code": "12"}, headers=_auth(org_admin)).status_code == 422
     assert client.put("/organization/profile", json={"province": "نامعتبر"}, headers=_auth(org_admin)).status_code == 422
 
-    # پلتفرم پروفایل کامل را می‌بیند
+    # فیلد عملیاتی در نمای عادی پلتفرم باقی می‌ماند.
     platform_view = client.get(f"/platform/organizations/{org.id}/profile", headers=_auth(support)).json()
     assert platform_view["fleet_size"] == 12
 

@@ -1570,7 +1570,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 🏢 پروفایل کامل یک سازمان */
+        /** 🏢 اطلاعات عملیاتی سازمان */
         get: operations["get_organization_profile_platform_organizations__organization_id__profile_get"];
         put?: never;
         post?: never;
@@ -1834,6 +1834,40 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/organizations/{organization_id}/support-contacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** اطلاعات تماس با دسترسی موقت و ثبت ممیزی */
+        get: operations["support_contacts_platform_organizations__organization_id__support_contacts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/organizations/{organization_id}/support-contacts/{grant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** بررسی اعتبار مجوز نمایش اطلاعات تماس */
+        head: operations["check_support_contact_grant_platform_organizations__organization_id__support_contacts__grant_id__head"];
         patch?: never;
         trace?: never;
     };
@@ -7394,6 +7428,17 @@ export interface components {
             service_level: number;
             source: components["schemas"]["ParamSource"];
         };
+        /** EmployeeContact */
+        EmployeeContact: {
+            /** Id */
+            id: number;
+            /** Full Name */
+            full_name?: string | null;
+            /** Email */
+            email?: string | null;
+            /** Mobile */
+            mobile?: string | null;
+        };
         /** EpcisBody */
         EpcisBody: {
             /** Eventlist */
@@ -7969,6 +8014,12 @@ export interface components {
              * @default 60
              */
             minutes: number;
+            /**
+             * Scope
+             * @default operations
+             * @enum {string}
+             */
+            scope: "operations" | "contacts";
         };
         /** GrantOut */
         GrantOut: {
@@ -7980,6 +8031,11 @@ export interface components {
             user_id: number;
             /** User Name */
             user_name?: string | null;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "operations" | "contacts";
             /** Reason */
             reason: string;
             /**
@@ -9736,6 +9792,17 @@ export interface components {
              */
             suspended: boolean;
         };
+        /** OrganizationContact */
+        OrganizationContact: {
+            /** Contact Name */
+            contact_name?: string | null;
+            /** Phone */
+            phone?: string | null;
+            /** Contact Mobile */
+            contact_mobile?: string | null;
+            /** Contact Email */
+            contact_email?: string | null;
+        };
         /** OrganizationCreate */
         OrganizationCreate: {
             /** Name */
@@ -10762,6 +10829,47 @@ export interface components {
             limit: number;
             /** Near Limit */
             near_limit: boolean;
+        };
+        /** PlatformOrganizationProfile */
+        PlatformOrganizationProfile: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Legal Name */
+            legal_name?: string | null;
+            /** Business Type */
+            business_type?: string | null;
+            /** Province */
+            province?: string | null;
+            /** City */
+            city?: string | null;
+            /** Employee Count */
+            employee_count?: string | null;
+            /** Monthly Order Volume */
+            monthly_order_volume?: string | null;
+            /** Warehouse Count */
+            warehouse_count?: number | null;
+            /** Fleet Size */
+            fleet_size?: number | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Has Logo */
+            has_logo: boolean;
+        };
+        /** PlatformOrganizationUser */
+        PlatformOrganizationUser: {
+            /** Id */
+            id: number;
+            /** Full Name */
+            full_name?: string | null;
+            role: components["schemas"]["RoleEnum"];
+            /** Is Active */
+            is_active: boolean;
+            /** Driver Code */
+            driver_code?: string | null;
+            /** City */
+            city?: string | null;
         };
         /** PriceIn */
         PriceIn: {
@@ -12191,6 +12299,11 @@ export interface components {
             /** Customized */
             customized: boolean;
         };
+        /**
+         * RoleEnum
+         * @enum {string}
+         */
+        RoleEnum: "platform_admin" | "platform_support" | "org_admin" | "warehouse_manager" | "warehouse_operator" | "fleet_manager" | "driver";
         /** RopCalc */
         RopCalc: {
             /** Data Days */
@@ -13432,6 +13545,21 @@ export interface components {
              * @default false
              */
             is_preferred: boolean;
+        };
+        /** SupportContacts */
+        SupportContacts: {
+            /** Organization Id */
+            organization_id: number;
+            /** Grant Id */
+            grant_id: number;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            organization: components["schemas"]["OrganizationContact"];
+            /** Users */
+            users: components["schemas"]["EmployeeContact"][];
         };
         /** SupportOrder */
         SupportOrder: {
@@ -17818,7 +17946,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserResponse"][];
+                    "application/json": components["schemas"]["PlatformOrganizationUser"][];
                 };
             };
             /** @description Validation Error */
@@ -17849,7 +17977,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OrganizationProfileResponse"];
+                    "application/json": components["schemas"]["PlatformOrganizationProfile"];
                 };
             };
             /** @description Validation Error */
@@ -18403,6 +18531,67 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SupportView"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    support_contacts_platform_organizations__organization_id__support_contacts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organization_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SupportContacts"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_support_contact_grant_platform_organizations__organization_id__support_contacts__grant_id__head: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                organization_id: number;
+                grant_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

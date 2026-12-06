@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building, Plus, Power, Users, IdCard } from "lucide-react";
-import { api, authFetch, errorMessage, unwrap } from "@/api/client";
+import { api, authFetch, errorMessage, type Schemas, unwrap } from "@/api/client";
 import { useMe } from "@/auth/AuthContext";
+import { tokenStore } from "@/auth/session";
 import { useToast } from "@/components/Toast";
 import { BUSINESS_TYPES, ROLE_LABELS, type Role } from "@/lib/labels";
 import { faDate, faNumber } from "@/lib/format";
@@ -15,10 +17,131 @@ import { Badge, Button, Card, DataList, ErrorState, Field, Input, PageHeader, Sp
 import { confirmDialog, promptDialog } from "@/ui/dialogs";
 import { FORMAT_HINTS } from "@/lib/validation";
 
+const CONTACT_CHECK_INTERVAL_MS = 5000;
+const CONTACT_CHECK_TIMEOUT_MS = 3000;
+
+function SupportContactSection({ orgId }: { orgId: number }) {
+  const [contacts, setContacts] = useState<Schemas["SupportContacts"] | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let revision = tokenStore.revision();
+    function conceal() {
+      pending.current?.abort();
+      pending.current = null;
+      setLoading(false);
+      setContacts(null);
+    }
+    const unsubscribe = tokenStore.subscribe(() => {
+      if (revision === tokenStore.revision()) return;
+      revision = tokenStore.revision();
+      conceal();
+    });
+    const visibilityChanged = () => { if (document.hidden) conceal(); };
+    const pageHidden = () => flushSync(conceal);
+    window.addEventListener("blur", conceal);
+    window.addEventListener("pagehide", pageHidden);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    return () => {
+      pending.current?.abort();
+      unsubscribe();
+      window.removeEventListener("blur", conceal);
+      window.removeEventListener("pagehide", pageHidden);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!contacts) return;
+    const grantId = contacts.grant_id;
+    const check = new AbortController();
+    let deadline: number | undefined;
+    function requireNewRead() {
+      setContacts(null);
+      setError("اعتبار دسترسی به اطلاعات تماس تأیید نشد. برای مشاهده دوباره تلاش کنید.");
+    }
+    async function checkGrant() {
+      deadline = window.setTimeout(() => {
+        check.abort();
+        requireNewRead();
+      }, CONTACT_CHECK_TIMEOUT_MS);
+      try {
+        const { response } = await api.HEAD("/platform/organizations/{organization_id}/support-contacts/{grant_id}", {
+          params: { path: { organization_id: orgId, grant_id: grantId } }, cache: "no-store", signal: check.signal,
+        });
+        if (!check.signal.aborted && response.status !== 204) requireNewRead();
+      } catch {
+        if (!check.signal.aborted) requireNewRead();
+      } finally {
+        window.clearTimeout(deadline);
+      }
+    }
+    const expiresIn = new Date(contacts.expires_at).getTime() - Date.now();
+    const expiry = window.setTimeout(() => setContacts(null), Math.max(0, expiresIn));
+    const interval = window.setInterval(checkGrant, CONTACT_CHECK_INTERVAL_MS);
+    return () => {
+      check.abort();
+      window.clearTimeout(deadline);
+      window.clearTimeout(expiry);
+      window.clearInterval(interval);
+    };
+  }, [contacts, orgId]);
+
+  async function showContacts() {
+    if (pending.current) return;
+    const request = new AbortController();
+    const revision = tokenStore.revision();
+    pending.current = request;
+    setError("");
+    setLoading(true);
+    try {
+      const result = await unwrap(api.GET("/platform/organizations/{organization_id}/support-contacts", {
+        params: { path: { organization_id: orgId } }, cache: "no-store", signal: request.signal,
+      }));
+      if (!request.signal.aborted && !document.hidden && tokenStore.revision() === revision
+          && new Date(result.expires_at).getTime() > Date.now()) setContacts(result);
+    } catch (e) {
+      if (!request.signal.aborted) setError(errorMessage(e));
+    } finally {
+      if (pending.current === request) {
+        pending.current = null;
+        if (!request.signal.aborted) setLoading(false);
+      }
+    }
+  }
+
+  return (
+    <section className="space-y-3 border-t border-border pt-3">
+      {contacts ? (
+        <>
+          <Button size="sm" variant="ghost" onClick={() => setContacts(null)}>پنهان‌کردن اطلاعات تماس</Button>
+          <DataList columns={2} items={[
+            ["مسئول تماس", contacts.organization.contact_name], ["تلفن سازمان", contacts.organization.phone],
+            ["همراه مسئول", contacts.organization.contact_mobile], ["ایمیل مسئول", contacts.organization.contact_email],
+          ]} />
+          <Table>
+            <thead><tr><th>کاربر</th><th>همراه</th><th>ایمیل</th></tr></thead>
+            <tbody>{contacts.users.map(user => (
+              <tr key={user.id}>
+                <td>{user.full_name || `کاربر ${faNumber(user.id)}`}</td>
+                <td dir="ltr">{user.mobile ?? "—"}</td>
+                <td dir="ltr">{user.email ?? "—"}</td>
+              </tr>
+            ))}</tbody>
+          </Table>
+        </>
+      ) : <Button size="sm" variant="secondary" loading={loading} onClick={showContacts}>مشاهدهٔ اطلاعات تماس</Button>}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+    </section>
+  );
+}
+
 function ProfileModal({ orgId, onClose }: { orgId: number | null; onClose: () => void }) {
   const { data: p } = useQuery({
     queryKey: ["platform-profile", orgId],
-    queryFn: () => unwrap(api.GET("/platform/organizations/{organization_id}/profile", { params: { path: { organization_id: orgId! } } })),
+    queryFn: () => unwrap(api.GET("/platform/organizations/{organization_id}/profile", { params: { path: { organization_id: orgId! } }, cache: "no-store" })),
     enabled: orgId !== null,
   });
   const { data: logo } = useQuery({
@@ -30,12 +153,14 @@ function ProfileModal({ orgId, onClose }: { orgId: number | null; onClose: () =>
     <Modal open={orgId !== null} onClose={onClose} size="lg"
       title={<span className="flex items-center gap-3">{logo && <img src={logo} alt="" className="size-9 rounded-lg bg-white object-contain p-0.5" />}{p?.name ?? "پروفایل سازمان"}</span>}>
       {!p ? <div className="grid place-items-center py-10"><Spinner /></div> : (
-        <DataList columns={3} items={[
-          ["نام ثبتی", p.legal_name], ["حوزه فعالیت", BUSINESS_TYPES[p.business_type ?? ""] ?? p.business_type], ["شناسه ملی", p.national_id],
-          ["کد اقتصادی", p.economic_code], ["استان / شهر", [p.province, p.city].filter(Boolean).join(" / ")], ["کد پستی", p.postal_code],
-          ["نشانی", p.address], ["تلفن", p.phone], ["وب‌سایت", p.website], ["کارکنان", p.employee_count], ["سفارش ماهانه", p.monthly_order_volume],
-          ["انبارها", p.warehouse_count], ["راننده/خودرو", p.fleet_size], ["مسئول", p.contact_name], ["همراه", p.contact_mobile], ["ایمیل", p.contact_email],
-        ]} />
+        <div className="space-y-4">
+          <DataList columns={3} items={[
+            ["نام ثبتی", p.legal_name], ["حوزه فعالیت", BUSINESS_TYPES[p.business_type ?? ""] ?? p.business_type],
+            ["استان / شهر", [p.province, p.city].filter(Boolean).join(" / ")], ["کارکنان", p.employee_count],
+            ["سفارش ماهانه", p.monthly_order_volume], ["انبارها", p.warehouse_count], ["راننده/خودرو", p.fleet_size],
+          ]} />
+          {orgId !== null && <SupportContactSection key={orgId} orgId={orgId} />}
+        </div>
       )}
     </Modal>
   );
@@ -44,7 +169,7 @@ function ProfileModal({ orgId, onClose }: { orgId: number | null; onClose: () =>
 function UsersModal({ org, onClose }: { org: { id: number; name: string } | null; onClose: () => void }) {
   const { data: users } = useQuery({
     queryKey: ["platform-users", org?.id],
-    queryFn: () => unwrap(api.GET("/platform/organizations/{organization_id}/users", { params: { path: { organization_id: org!.id } } })),
+    queryFn: () => unwrap(api.GET("/platform/organizations/{organization_id}/users", { params: { path: { organization_id: org!.id } }, cache: "no-store" })),
     enabled: !!org,
   });
   return (
@@ -52,9 +177,10 @@ function UsersModal({ org, onClose }: { org: { id: number; name: string } | null
       {!users ? <div className="grid place-items-center py-10"><Spinner /></div> : (
         <div className="overflow-hidden rounded-xl border border-border">
           <table className="table-base">
-            <thead><tr><th>نام</th><th>نام کاربری</th><th>نقش</th><th>کد راننده</th><th>شهر</th></tr></thead>
+            <thead><tr><th>نام</th><th>وضعیت</th><th>نقش</th><th>کد راننده</th><th>شهر</th></tr></thead>
             <tbody>{users.map(u => (
-              <tr key={u.id}><td>{u.full_name ?? "—"}</td><td className="font-mono text-xs ltr">{u.username}</td>
+              <tr key={u.id}><td>{u.full_name || `کاربر ${faNumber(u.id)}`}</td>
+                <td><Badge tone={u.is_active ? "success" : "muted"}>{u.is_active ? "فعال" : "غیرفعال"}</Badge></td>
                 <td><Badge tone="violet">{ROLE_LABELS[u.role as Role] ?? u.role}</Badge></td><td className="font-mono text-xs">{u.driver_code ?? "—"}</td><td>{u.city ?? "—"}</td></tr>
             ))}</tbody>
           </table>

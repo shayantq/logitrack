@@ -1,19 +1,21 @@
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from starlette import status
 
 from app.database import db_dependency
 from app.dependencies import require_role
 from app.models import RoleEnum
 from app.schemas.organization import (
-    OrganizationApproved, OrganizationCreate, OrganizationProfileResponse, OrganizationRequestApprove,
-    OrganizationRequestReject, OrganizationRequestResponse, OrganizationStats, OrganizationUpdate,
+    OrganizationApproved, OrganizationCreate, OrganizationRequestApprove, OrganizationRequestReject,
+    OrganizationRequestResponse, OrganizationStats, OrganizationUpdate,
 )
 from app.schemas.operations_health import MessageFailureOut, OperationsOverview, ReplayIn, ResolveIn, TaskFailureOut
-from app.schemas.platform_ops import DeprovisionOut, ExportOut, FlagIn, FlagOut, GrantIn, GrantOut, PlanIn, PlanSummary, ReasonIn, SupportView, SuspendIn
-from app.schemas.user import UserResponse
+from app.schemas.platform_ops import (
+    DeprovisionOut, ExportOut, FlagIn, FlagOut, GrantIn, GrantOut, PlanIn, PlanSummary, PlatformOrganizationProfile,
+    PlatformOrganizationUser, ReasonIn, SupportContacts, SupportView, SuspendIn,
+)
 from app.services import organization_request_service, organization_service, outbox_service, platform_service
 from app.services.exceptions import DomainError
 
@@ -59,7 +61,7 @@ def update_organization(data: OrganizationUpdate, db: db_dependency, organizatio
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
 
-@router.get("/organizations/{organization_id}/users", response_model=list[UserResponse],
+@router.get("/organizations/{organization_id}/users", response_model=list[PlatformOrganizationUser],
             summary="👥 کاربران یک سازمان")
 def list_organization_users(db: db_dependency, organization_id: int = Path(gt=0), _=Depends(platform_staff)):
     try:
@@ -68,11 +70,11 @@ def list_organization_users(db: db_dependency, organization_id: int = Path(gt=0)
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
 
-@router.get("/organizations/{organization_id}/profile", response_model=OrganizationProfileResponse,
-            summary="🏢 پروفایل کامل یک سازمان")
+@router.get("/organizations/{organization_id}/profile", response_model=PlatformOrganizationProfile,
+            summary="🏢 اطلاعات عملیاتی سازمان")
 def get_organization_profile(db: db_dependency, organization_id: int = Path(gt=0), _=Depends(platform_staff)):
     try:
-        return organization_service.get_profile(db, organization_id)
+        return organization_service.get_platform_profile(db, organization_id)
     except DomainError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
@@ -192,7 +194,7 @@ def support_access(db: db_dependency, organization_id: int = Path(gt=0), _=Depen
 
 @router.post("/organizations/{organization_id}/support-access", response_model=GrantOut, summary="🛟 دادن دسترسی موقت (با دلیل و مهلت)")
 def grant_support_access(data: GrantIn, db: db_dependency, organization_id: int = Path(gt=0), user=Depends(platform_admin)):
-    return _ops(platform_service.grant_access, db, user, organization_id, data.user_id, data.reason, data.minutes)
+    return _ops(platform_service.grant_access, db, user, organization_id, data.user_id, data.reason, data.minutes, data.scope)
 
 
 @router.post("/support-access/{grant_id}/revoke", response_model=GrantOut, summary="🛟 لغو دسترسی موقت")
@@ -203,6 +205,20 @@ def revoke_support_access(db: db_dependency, grant_id: int = Path(gt=0), user=De
 @router.get("/organizations/{organization_id}/support-view", response_model=SupportView, summary="🛟 نمای فقط‌خواندنی با دسترسی موقت معتبر")
 def support_view(db: db_dependency, organization_id: int = Path(gt=0), user=Depends(platform_staff)):
     return _ops(platform_service.support_view, db, user, organization_id)
+
+
+@router.get("/organizations/{organization_id}/support-contacts", response_model=SupportContacts,
+            summary="اطلاعات تماس با دسترسی موقت و ثبت ممیزی")
+def support_contacts(db: db_dependency, organization_id: int = Path(gt=0), user=Depends(platform_staff)):
+    return _ops(platform_service.support_contacts, db, user, organization_id)
+
+
+@router.head("/organizations/{organization_id}/support-contacts/{grant_id}", status_code=status.HTTP_204_NO_CONTENT,
+             summary="بررسی اعتبار مجوز نمایش اطلاعات تماس")
+def check_support_contact_grant(db: db_dependency, organization_id: int = Path(gt=0), grant_id: int = Path(gt=0),
+                                user=Depends(platform_staff)):
+    _ops(platform_service.check_contact_grant, db, user, organization_id, grant_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/feature-flags", response_model=list[FlagOut], summary="🚩 پرچم‌های قابلیت")
