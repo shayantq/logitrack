@@ -61,30 +61,36 @@ export async function verifyPlatformContactAccess(page, base, token, passed) {
     await shown.waitFor();
     const email = users.find(user => user.email)?.email;
     assert.ok(email, "the organization should have a synthetic staff email");
-    const emailCell = page.getByRole("dialog").getByText(email, { exact: true });
-    await emailCell.waitFor();
+    const dialog = page.getByRole("dialog");
+    const matchingEmails = dialog.getByText(email, { exact: true });
+    // The organization contact and a staff member can share the same email address.
+    await dialog.getByRole("cell", { name: email, exact: true }).waitFor();
     passed("a scoped read shows the authorized contact payload");
+
+    async function assertContactsCleared() {
+      await shown.waitFor({ state: "hidden" });
+      assert.equal(await matchingEmails.count(), 0, "contact data remains in the dialog");
+    }
 
     const checkedUrl = href(`${contactsPath}/${grantId}`);
     const recheck = page.waitForResponse(response => response.url() === checkedUrl
       && response.request().method() === "HEAD" && response.status() === 403, { timeout: 12000 });
     await revoke(grantId);
     await recheck;
-    await shown.waitFor({ state: "hidden" });
-    await emailCell.waitFor({ state: "detached" });
+    await assertContactsCleared();
     passed("revoking the displayed grant clears the open profile");
 
     await grant();
     assert.equal((await requestContacts()).status(), 200);
     await shown.waitFor();
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-    await emailCell.waitFor({ state: "detached" });
+    await assertContactsCleared();
     assert.equal((await requestContacts()).status(), 200);
     await shown.waitFor();
     await closeProfile();
     await openProfile(second);
     assert.equal((await requestContacts(second)).status(), 403);
-    assert.equal(await emailCell.count(), 0);
+    await assertContactsCleared();
     passed("focus loss and organization switching clear sensitive DOM state");
     await closeProfile();
 
@@ -92,7 +98,7 @@ export async function verifyPlatformContactAccess(page, base, token, passed) {
     assert.equal((await requestContacts()).status(), 200);
     await shown.waitFor();
     await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "pasineh-logout-pending", newValue: "1" })));
-    await emailCell.waitFor({ state: "detached" });
+    await assertContactsCleared();
     await page.waitForURL(url => url.pathname === "/app/login");
     passed("a sign-out notification from another tab clears displayed contacts");
   } finally {
