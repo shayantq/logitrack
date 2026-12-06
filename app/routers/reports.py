@@ -16,7 +16,7 @@ from app.dependencies import require_role
 from app.celery_app import celery_app
 from app.tasks import generate_report_task
 from app.schemas.report import FinanceSummary, ReportRequest
-from app.services import report_data
+from app.services import order_access, report_data
 from app.services.exceptions import DomainError
 from app.services import audit_service
 
@@ -32,7 +32,8 @@ def get_dashboard_stats(
     current_user=Depends(require_role([RoleEnum.ORG_ADMIN, RoleEnum.WAREHOUSE_MANAGER]))
 ):
     # شمارش‌ها مستقیماً در دیتابیس (GROUP BY) انجام می‌شود، نه با بارگذاری همه رکوردها در حافظه
-    orders_by_status = dict(db.query(Order.status, func.count(Order.id)).group_by(Order.status).all())
+    orders = order_access.restrict(db.query(Order.status, func.count(Order.id)), current_user)
+    orders_by_status = dict(orders.group_by(Order.status).all())
     vehicles_by_status = {
         (s or "نامشخص"): c
         for s, c in db.query(Vehicle.status, func.count(Vehicle.id)).group_by(Vehicle.status).all()
@@ -138,13 +139,16 @@ def start_orders_pdf_export(
 
 def _result_for_user(task_id: str, user) -> AsyncResult:
     """
-    هر گزارش آماده، شناسه سازمانش را همراه دارد؛ کاربر سازمان دیگر حتی با
-    داشتن task_id هم به آن دسترسی ندارد (۴۰۴ تا وجود گزارش فاش نشود).
+    فایل آماده به سازمان و برای مدیر انبار به دارنده و انبار ثبت‌شده در زمان تولید وابسته است.
     """
     result = AsyncResult(task_id, app=celery_app)
     if result.state == "SUCCESS":
         payload = result.result
         if not isinstance(payload, dict) or payload.get("organization_id") != user.organization_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="گزارش مورد نظر یافت نشد.")
+        if user.role == RoleEnum.WAREHOUSE_MANAGER and (
+            user.warehouse_id is None or payload.get("scope") != report_data.result_scope(user)
+        ):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="گزارش مورد نظر یافت نشد.")
     return result
 
@@ -205,7 +209,7 @@ def generate_report(data: ReportRequest, db: db_dependency, current_user=Depends
     task = _queue_report(current_user, data.report, data.format, params)
     audit_service.record(db, current_user, "report.generate",
                          f"{report_data.TITLES[data.report]} ({ {'pdf': 'PDF', 'csv': 'CSV'}.get(data.format, 'اکسل') }) گرفته شد",
-                         details={k: v for k, v in params.items() if v})
+                         details={k: v for k, v in params.items() if v and k != "ids"})
     return {"task_id": task.id, "message": "✅ تولید گزارش در پس‌زمینه آغاز شد."}
 
 

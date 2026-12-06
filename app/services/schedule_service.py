@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models import DriverProfile, DriverShift, DriverTimeOff, Order, User, Vehicle
 from app.schemas.dispatch import ScheduleUpdate, TimeOffCreate
+from app.services import order_access
 from app.services.dispatch_service import COUNTED_STATUSES, local_to_utc, to_local, to_utc_naive
 from app.services.exceptions import ForbiddenError, NotFoundError
 
@@ -73,8 +74,10 @@ def list_schedules(db: Session, user: User, day: date) -> list[dict]:
     vehicle_driver = {v.id: driver_id for driver_id, v in vehicles.items()}
     load: dict[int, list[Order]] = {}
     if vehicle_driver:
-        for o in db.query(Order).filter(Order.vehicle_id.in_(list(vehicle_driver)), Order.status.in_(COUNTED_STATUSES),
-                                        Order.delivery_window_start >= day_start, Order.delivery_window_start < day_end).all():
+        for o in order_access.orders(db, user).filter(
+            Order.vehicle_id.in_(vehicle_driver), Order.status.in_(COUNTED_STATUSES),
+            Order.delivery_window_start >= day_start, Order.delivery_window_start < day_end,
+        ).all():
             load.setdefault(vehicle_driver[o.vehicle_id], []).append(o)
     off_today = {t.user_id for t in db.query(DriverTimeOff).filter(
         DriverTimeOff.user_id.in_(ids), DriverTimeOff.starts_at < day_end, DriverTimeOff.ends_at > day_start).all()}

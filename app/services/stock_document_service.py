@@ -45,15 +45,18 @@ def request_hash(scope: str, payload: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _find(db: Session, model, key: str, digest: str):
+def _find(db: Session, model, key: str, digest: str, authorize):
     existing = db.query(model).filter(model.idempotency_key == key).first()
-    if existing is not None and existing.request_hash != digest:
-        raise IdempotencyConflictError()
+    if existing is not None:
+        if authorize is not None:
+            authorize(existing)
+        if existing.request_hash != digest:
+            raise IdempotencyConflictError()
     return existing
 
 
 def idempotent(db: Session, model, key: str | None, scope: str, payload: dict,
-               create: Callable[[str | None, str | None], T]) -> tuple[T, bool]:
+               create: Callable[[str | None, str | None], T], *, authorize: Callable[[T], object] | None = None) -> tuple[T, bool]:
     """
     create(key, digest) شیء تازه را می‌سازد و commit می‌کند. خروجی: (شیء، تکراری بود؟).
     دو درخواست هم‌زمان با یک کلید: دومی به قید یکتای (organization_id, idempotency_key) می‌خورد و همان اولی را می‌گیرد.
@@ -61,14 +64,14 @@ def idempotent(db: Session, model, key: str | None, scope: str, payload: dict,
     if not key:
         return create(None, None), False
     digest = request_hash(scope, payload)
-    existing = _find(db, model, key, digest)
+    existing = _find(db, model, key, digest, authorize)
     if existing is not None:
         return existing, True
     try:
         return create(key, digest), False
     except IntegrityError:
         db.rollback()
-        existing = _find(db, model, key, digest)
+        existing = _find(db, model, key, digest, authorize)
         if existing is None:
             raise
         return existing, True

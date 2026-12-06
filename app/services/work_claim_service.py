@@ -7,8 +7,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from app.models import User
-from app.services import location_service
+from app.models import PickLine, User
+from app.services import location_service, order_access
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 CLAIM_DURATION = timedelta(minutes=15)
@@ -24,7 +24,10 @@ def _role(user: User) -> str:
 
 
 def _get(db: Session, user: User, model, row_id: int):
-    row = db.query(model).filter(model.id == row_id).first()
+    query = db.query(model).filter(model.id == row_id)
+    if model is PickLine:
+        query = query.filter(PickLine.order_id.in_(order_access.ids(db, user)))
+    row = query.first()
     if row is None:
         raise NotFoundError("این کار یافت نشد.")
     location_service.scope_warehouse_work(user, row.warehouse_id)

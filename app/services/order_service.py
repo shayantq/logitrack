@@ -33,7 +33,7 @@ from app.core.iran import fa_date, fa_digits, latin_digits, normalize_digits, no
 from app.core.wms import AVAILABLE
 from app.services import (
     allocation_service, audit_service, capacity_service, catalog_service, commission_service, dispatch_service, messaging,
-    notification_service, stock_document_service, stock_ledger, warehouse_service,
+    notification_service, order_access, stock_document_service, stock_ledger, warehouse_service,
 )
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
@@ -213,7 +213,9 @@ def create_order(db: Session, user: User, order_request: OrderRequest, idempoten
         raise ForbiddenError()
     order, _ = stock_document_service.idempotent(
         db, Order, idempotency_key, "order", order_request.model_dump(mode="json"),
-        lambda key, digest: _create_order(db, user, order_request, key, digest))
+        lambda key, digest: _create_order(db, user, order_request, key, digest),
+        authorize=lambda existing: order_access.get(db, user, existing.id),
+    )
     return get_order(db, user, order.id)
 
 
@@ -346,7 +348,7 @@ def _with_details(query):
 
 
 def get_order(db: Session, user: User, order_id: int) -> Order:
-    order = _with_details(db.query(Order)).filter(Order.id == order_id).first()
+    order = _with_details(order_access.orders(db, user)).filter(Order.id == order_id).first()
     if order is None:
         raise NotFoundError('سفارش مورد نظر یافت نشد.')
     if user.role == 'driver' and not _driver_owns_order(db, user, order):
@@ -392,6 +394,7 @@ ORDER_VIEWS = {
     "at_risk": "هنوز از بازه نگذشته ولی برآورد رسیدن بعد از پایان بازه است",
     "driver_returns": "کالا منتظر برگشت از راننده",
     "customer_requests": "درخواست مشتری منتظر بررسی",
+    "unassigned_warehouse": "سفارش‌های بدون انبار مبدأ برای بازبینی مدیر سازمان",
 }
 
 
@@ -415,6 +418,8 @@ def _view_filter(db: Session, view: str):
         return Order.id.in_(db.query(DriverReturn.order_id).filter(DriverReturn.status == "open"))
     if view == "customer_requests":
         return Order.id.in_(db.query(CustomerRequest.order_id).filter(CustomerRequest.status == "pending"))
+    if view == "unassigned_warehouse":
+        return Order.warehouse_id.is_(None)
     raise ConflictError("نمای سفارش نامعتبر است.")
 
 
@@ -425,7 +430,7 @@ def _orders_query(db: Session, user: User, order_status: str | None = None, prov
                   driver_id: int | None = None, driver: str | None = None, plate: str | None = None,
                   delivery_from: date | None = None, delivery_to: date | None = None,
                   priority: bool | None = None, view: str | None = None, ids: list[int] | None = None):
-    query = db.query(Order)
+    query = order_access.orders(db, user)
 
     if view:
         query = query.filter(_view_filter(db, view))
@@ -515,11 +520,7 @@ def assign_vehicle(db: Session, user: User, order_id: int, request: OrderAssignR
     if user.role not in ['org_admin', 'warehouse_manager', 'fleet_manager']:
         raise ForbiddenError()
     try:
-        order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
-        if order is None:
-            raise NotFoundError('سفارش مورد نظر یافت نشد.')
-        if user.role == 'warehouse_manager' and order.warehouse_id != user.warehouse_id:
-            raise ForbiddenError('این سفارش از انبار شما ارسال نمی‌شود.')
+        order = order_access.get(db, user, order_id, for_update=True)
         if order.status != 'pending':
             raise ConflictError('فقط به سفارش «در انتظار تخصیص» می‌توان خودرو اختصاص داد.')
 
@@ -544,9 +545,7 @@ def set_priority(db: Session, user: User, order_id: int, priority: bool) -> Orde
     if user.role != 'org_admin':
         raise ForbiddenError('فقط ادمین سازمان اولویت سفارش را تغییر می‌دهد.')
     try:
-        order = db.query(Order).filter(Order.id == order_id).with_for_update().first()
-        if order is None:
-            raise NotFoundError('سفارش مورد نظر یافت نشد.')
+        order = order_access.get(db, user, order_id, for_update=True)
         if order.status not in ACTIVE_ORDER_STATUSES:
             raise ConflictError('اولویت سفارش پایان‌یافته را نمی‌توان تغییر داد.')
         if order.priority == priority:
@@ -719,13 +718,6 @@ def apply_status(db: Session, order: Order, new_status: str, user: User | None, 
     _apply_status(db, order, new_status, user, note)
 
 
-def _lock_order_for_status(db: Session, order_id: int) -> Order:
-    order = db.query(Order).filter(Order.id == order_id).populate_existing().with_for_update().first()
-    if order is None:
-        raise NotFoundError('سفارش یافت نشد.')
-    return order
-
-
 def _change_order_status(db: Session, user: User, target_order: Order, status_request: OrderStatusRequest,
                          *, idempotency_key: str | None = None, request_hash: str | None = None) -> DeliveryAttempt | None:
     new_status = status_request.order_status
@@ -743,8 +735,6 @@ def _change_order_status(db: Session, user: User, target_order: Order, status_re
         if new_status not in FLEET_ALLOWED_STATUSES:
             raise ConflictError('مدیر ناوگان فقط می‌تواند حرکت سفارش را به‌روز کند یا آن را ناموفق ثبت کند؛ تحویل با راننده و مدرک او ثبت می‌شود.')
     elif user.role == 'warehouse_manager':
-        if target_order.warehouse_id != user.warehouse_id:
-            raise ForbiddenError('این سفارش از انبار شما ارسال نمی‌شود.')
         if new_status not in MANAGER_ALLOWED_STATUSES:
             raise ConflictError('مدیر انبار فقط می‌تواند سفارش را «بارگیری شد» یا «لغو» کند.')
     else:
@@ -782,7 +772,7 @@ def _change_order_status(db: Session, user: User, target_order: Order, status_re
 
 
 def update_order_status(db: Session, user: User, order_id: int, status_request: OrderStatusRequest) -> Order:
-    _change_order_status(db, user, _lock_order_for_status(db, order_id), status_request)
+    _change_order_status(db, user, order_access.get(db, user, order_id, for_update=True), status_request)
     return get_order(db, user, order_id)
 
 
@@ -790,7 +780,7 @@ def record_delivery_outcome(db: Session, user: User, order_id: int, data: Delive
                             idempotency_key: str) -> DeliveryAttempt:
     if user.role != 'driver':
         raise ForbiddenError()
-    order = _lock_order_for_status(db, order_id)
+    order = order_access.get(db, user, order_id, for_update=True)
     digest = stock_document_service.request_hash("delivery-outcome", data.model_dump(mode="json"))
     previous = db.query(DeliveryAttempt).filter(DeliveryAttempt.order_id == order.id,
                                                 DeliveryAttempt.idempotency_key == idempotency_key).first()
@@ -830,11 +820,7 @@ def re_reserve(db: Session, user: User, order_id: int) -> Order:
     if user.role not in ('org_admin', 'warehouse_manager'):
         raise ForbiddenError()
     try:
-        order = db.query(Order).options(selectinload(Order.items)).filter(Order.id == order_id).with_for_update().first()
-        if order is None:
-            raise NotFoundError('سفارش مورد نظر یافت نشد.')
-        if user.role == 'warehouse_manager' and order.warehouse_id != user.warehouse_id:
-            raise ForbiddenError('این سفارش از انبار شما ارسال نمی‌شود.')
+        order = order_access.get(db, user, order_id, for_update=True)
         if order.stock_state != 'held':
             raise ConflictError('این سفارش نگه‌داشته نیست.')
         held = {r.product_id: r.quantity for r in allocation_service.active_for(db, "order", order.id)}
@@ -868,14 +854,9 @@ def _open_failure(db: Session, user: User, order_id: int, resolution: str) -> Or
         raise ForbiddenError()
     if user.role == 'fleet_manager' and resolution != 'redeliver':
         raise ForbiddenError('مدیر ناوگان فقط می‌تواند تحویل دوباره را برنامه‌ریزی کند.')
-    order = db.query(Order).options(selectinload(Order.items)).filter(Order.id == order_id).with_for_update().first()
-    if order is None:
-        raise NotFoundError('سفارش مورد نظر یافت نشد.')
-    if user.role == 'warehouse_manager':
-        if order.warehouse_id != user.warehouse_id:
-            raise ForbiddenError('این سفارش از انبار شما ارسال نمی‌شود.')
-        if resolution != 'return_to_warehouse':
-            raise ForbiddenError('مدیر انبار فقط می‌تواند «برگشت به انبار» را ثبت کند.')
+    order = order_access.get(db, user, order_id, for_update=True)
+    if user.role == 'warehouse_manager' and resolution != 'return_to_warehouse':
+        raise ForbiddenError('مدیر انبار فقط می‌تواند «برگشت به انبار» را ثبت کند.')
     if order.status != 'failed' or order.failure_resolution not in (None, 'dispute'):
         raise ConflictError('این سفارش منتظر تعیین تکلیف تحویل ناموفق نیست.')
     if resolution == 'dispute' and order.failure_resolution == 'dispute':
@@ -933,9 +914,7 @@ def delete_order(db: Session, user: User, order_id: int) -> None:
         raise ForbiddenError()
 
     try:
-        target_order = db.get(Order, order_id)
-        if target_order is None:
-            raise NotFoundError('سفارش یافت نشد.')
+        target_order = order_access.get(db, user, order_id, for_update=True)
 
         if db.query(DeliveryEvidence.id).join(DeliveryAttempt, DeliveryEvidence.attempt_id == DeliveryAttempt.id).filter(
                 DeliveryAttempt.order_id == target_order.id).first():

@@ -27,7 +27,9 @@ class OrderListQuery(BaseModel):
     priority: bool | None = None
     sort: Literal["tracking_code", "destination_city", "delivery_window_start", "status"] | None = None
     direction: Literal["asc", "desc"] = "desc"
-    view: Literal["late", "today", "needs_update", "awaiting_resolution", "at_risk", "driver_returns", "customer_requests"] | None = None
+    view: Literal[
+        "late", "today", "needs_update", "awaiting_resolution", "at_risk", "driver_returns", "customer_requests", "unassigned_warehouse",
+    ] | None = None
 
 
 class OrderPage(BaseModel):

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.wms import AVAILABLE, BACKORDER_STATUS_LABELS
 from app.models import Backorder, Inventory, Order, OrderItem, Product, User
-from app.services import allocation_service, event_bus, location_service
+from app.services import allocation_service, event_bus, location_service, order_access
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 OPEN = ("open", "allocated")
@@ -110,10 +110,7 @@ def fulfill(db: Session, user: User, order_id: int, delivery_window_start: datet
         raise ForbiddenError()
     from app.services import commission_service, order_service
     try:
-        source = db.get(Order, order_id)
-        if source is None:
-            raise NotFoundError("سفارش یافت نشد.")
-        location_service.scope_warehouse(user, source.warehouse_id)
+        source = order_access.get(db, user, order_id, for_update=True)
         backorders = db.query(Backorder).filter(Backorder.order_id == source.id, Backorder.status == "allocated") \
             .order_by(Backorder.id).with_for_update().all()
         if not backorders:
@@ -161,7 +158,9 @@ def fulfill(db: Session, user: User, order_id: int, delivery_window_start: datet
 
 def cancel(db: Session, user: User, backorder_id: int, reason: str) -> dict:
     try:
-        backorder = db.query(Backorder).filter(Backorder.id == backorder_id).with_for_update().first()
+        backorder = db.query(Backorder).filter(
+            Backorder.id == backorder_id, Backorder.order_id.in_(order_access.ids(db, user)),
+        ).with_for_update().first()
         if backorder is None:
             raise NotFoundError("سفارش معوق یافت نشد.")
         location_service.scope_warehouse(user, backorder.warehouse_id)
@@ -204,7 +203,9 @@ def serialize(b: Backorder, order: Order | None = None) -> dict:
 def list_backorders(db: Session, user: User, *, status: str | None = None, order_id: int | None = None,
                     warehouse_id: int | None = None) -> list[dict]:
     warehouse_id = location_service.scope_warehouse(user, warehouse_id)
-    query = db.query(Backorder).options(joinedload(Backorder.product), joinedload(Backorder.order))
+    query = db.query(Backorder).options(joinedload(Backorder.product), joinedload(Backorder.order)).filter(
+        Backorder.order_id.in_(order_access.ids(db, user)),
+    )
     if status == "active":
         query = query.filter(Backorder.status.in_(OPEN))
     elif status:

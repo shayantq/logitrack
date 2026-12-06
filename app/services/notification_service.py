@@ -10,13 +10,14 @@
 """
 from datetime import timedelta
 
-from sqlalchemy import and_, or_
+from sqlalchemy import String, and_, cast, literal, or_
 from sqlalchemy.orm import Session
 
 from app.core.iran import fa_date, fa_digits
 from app.core.wms import AVAILABLE
 from app.models import Inventory, Order, Stocktake, Ticket, User
 from app.models_notification import Notification, NotificationReceipt, _now
+from app.services import order_access
 from app.services.exceptions import ForbiddenError, NotFoundError
 
 # نوع اعلان ← (دسته برای فیلتر/آیکن پنل، شدت پیش‌فرض)
@@ -42,6 +43,8 @@ KINDS = {
 }
 RETENTION_DAYS = 90
 LIST_LIMIT = 60
+ORDER_KINDS = ("order_failed", "order_expired", "order_assigned", "customer_request", "low_rating")
+TICKET_KINDS = ("ticket_new", "ticket_reply")
 DEFAULT_REORDER_POINT = 10          # همان پیش‌فرض بررسی دوره‌ای قبلی
 
 
@@ -106,14 +109,38 @@ def notify(db: Session, *, organization_id: int, kind: str, title: str, message:
 # ---------------------------------------------------------------------------
 # خواندن / بستن (برای هر کاربر)
 # ---------------------------------------------------------------------------
-def _visible(query, user: User):
+def _visible(db: Session, query, user: User):
+    query = query.filter(Notification.organization_id == user.organization_id)
     own = Notification.user_id == user.id
     shared = Notification.user_id.is_(None)
     if user.role == "org_admin":
         return query.filter(or_(own, and_(shared, Notification.audience.in_(("staff", "admin")))))
+    # Older notices carry an order or ticket reference in their link or event key.
+    # Match the current origin before disclosing the stored message or its count.
+    order_id = cast(Order.id, String)
+    order_query = order_access.orders(db, user).filter(or_(
+        Notification.link == literal("/app/orders?order=") + order_id,
+        Notification.dedupe_key.like(literal("order:") + order_id + literal(":%")),
+        Notification.dedupe_key.like(literal("rating:") + order_id + literal(":%")),
+    ))
+    if user.role == "driver":
+        order_query = order_query.filter(Order.driver_id == user.id)
+    ticket_id = cast(Ticket.id, String)
+    ticket_query = db.query(Ticket).filter(Ticket.organization_id == user.organization_id, or_(
+        Notification.link == literal("/app/tickets/") + ticket_id,
+        Notification.link == literal("/app/driver/support/") + ticket_id,
+    ), or_(Ticket.order_id.is_(None), Ticket.order_id.in_(order_access.ids(db, user))))
+    query = query.filter(
+        or_(Notification.kind.not_in(ORDER_KINDS), order_query.exists()),
+        or_(Notification.kind.not_in(TICKET_KINDS), ticket_query.exists()),
+    )
     if user.role == "warehouse_manager":
         warehouse = (or_(Notification.warehouse_id.is_(None), Notification.warehouse_id == user.warehouse_id)
                      if user.warehouse_id else Notification.warehouse_id.is_(None))
+        query = query.filter(or_(
+            Notification.kind != "exception_opened",
+            and_(Notification.warehouse_id.is_not(None), Notification.warehouse_id == user.warehouse_id),
+        ))
         return query.filter(or_(own, and_(shared, Notification.audience == "staff", warehouse)))
     if user.role in ("driver", "warehouse_operator", "fleet_manager"):
         return query.filter(own)
@@ -125,7 +152,7 @@ def _rows(db: Session, user: User):
         NotificationReceipt,
         and_(NotificationReceipt.notification_id == Notification.id, NotificationReceipt.user_id == user.id),
     )
-    return _visible(query, user).filter(NotificationReceipt.dismissed_at.is_(None))
+    return _visible(db, query, user).filter(NotificationReceipt.dismissed_at.is_(None))
 
 
 def serialize(note: Notification, receipt: NotificationReceipt | None) -> dict:
@@ -149,7 +176,7 @@ def list_for(db: Session, user: User, unread_only: bool = False, limit: int = LI
 
 
 def _one(db: Session, user: User, notification_id: int) -> tuple[Notification, NotificationReceipt]:
-    note = _visible(db.query(Notification).filter(Notification.id == notification_id), user).first()
+    note = _visible(db, db.query(Notification).filter(Notification.id == notification_id), user).first()
     if note is None:
         raise NotFoundError("اعلان مورد نظر یافت نشد.")
     receipt = db.query(NotificationReceipt).filter(NotificationReceipt.notification_id == note.id,

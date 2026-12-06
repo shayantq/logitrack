@@ -19,7 +19,7 @@ from app.models import (
 )
 from app.schemas.driver import CAR_PLATE
 from app.schemas.driver_portal import DriverProfileUpdate, LeaveRequestCreate, VehicleChangeCreate
-from app.services import driver_service, notification_service, user_service
+from app.services import driver_service, notification_service, order_access, user_service
 from app.services.dispatch_service import local_to_utc, to_local, to_utc_naive
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
@@ -81,7 +81,7 @@ def agenda(db: Session, user: User, start: date, days: int) -> dict:
     range_start = local_to_utc(datetime.combine(start, time.min))
     range_end = local_to_utc(datetime.combine(start + timedelta(days=days), time.min))
     vehicle_ids = driver_vehicle_ids(db, user.id)
-    orders = db.query(Order).filter(
+    orders = order_access.orders(db, user).filter(
         Order.vehicle_id.in_(vehicle_ids), Order.delivery_window_start >= range_start, Order.delivery_window_start < range_end,
     ).order_by(Order.delivery_window_start).all() if vehicle_ids else []
     shifts = db.query(DriverShift).filter(DriverShift.user_id == user.id).order_by(DriverShift.start_time).all()
@@ -163,7 +163,7 @@ def _affected_orders(db: Session, driver_id: int, start: datetime, end: datetime
         .order_by(Order.delivery_window_start).all()
 
 
-def request_dict(db: Session, req: DriverRequest, driver: User | None = None) -> dict:
+def request_dict(db: Session, req: DriverRequest, driver: User | None = None, *, viewer: User | None = None) -> dict:
     driver = driver or db.get(User, req.user_id)
     data = {c: getattr(req, c) for c in (
         "id", "kind", "status", "created_at", "submitted_at", "leave_type", "category", "starts_at", "ends_at", "reason",
@@ -171,9 +171,12 @@ def request_dict(db: Session, req: DriverRequest, driver: User | None = None) ->
     data.update(driver_id=driver.id, driver_name=driver.full_name or driver.username, driver_code=driver.driver_code)
     if req.kind == "leave":
         if req.status in ("pending", "draft"):
+            affected = _affected_orders(db, driver.id, req.starts_at, req.ends_at)
+            if viewer is not None and viewer.role == "driver":
+                affected = [order for order in affected if order.warehouse_id is not None]
             data["affected_orders"] = [{c: getattr(o, c) for c in ("id", "tracking_code", "status", "delivery_window_start",
                                                                     "destination_city")}
-                                       for o in _affected_orders(db, driver.id, req.starts_at, req.ends_at)]
+                                       for o in affected]
     else:
         docs = _documents(db, req.id)
         required = _required_vehicle_docs((req.vehicle_data or {}).get("vehicle_type"))
@@ -196,7 +199,7 @@ def _own_request(db: Session, user: User, request_id: int) -> DriverRequest:
 def my_requests(db: Session, user: User) -> list[dict]:
     _require_driver(user)
     rows = db.query(DriverRequest).filter(DriverRequest.user_id == user.id).order_by(DriverRequest.id.desc()).all()
-    return [request_dict(db, r, user) for r in rows]
+    return [request_dict(db, r, user, viewer=user) for r in rows]
 
 
 def cancel_my_request(db: Session, user: User, request_id: int) -> dict:
@@ -214,7 +217,7 @@ def cancel_my_request(db: Session, user: User, request_id: int) -> dict:
     else:
         raise ConflictError("این درخواست دیگر قابل لغو نیست.")
     db.commit()
-    return request_dict(db, req, user)
+    return request_dict(db, req, user, viewer=user)
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +246,7 @@ def create_leave(db: Session, user: User, data: LeaveRequestCreate) -> dict:
     db.flush()
     notification_service.driver_request(db, req, user)
     db.commit()
-    return request_dict(db, req, user)
+    return request_dict(db, req, user, viewer=user)
 
 
 def _approve_leave(db: Session, admin: User, req: DriverRequest, driver: User) -> None:
@@ -281,7 +284,7 @@ def create_vehicle_change(db: Session, user: User, data: VehicleChangeCreate) ->
                         vehicle_data=payload, reason=note)
     db.add(req)
     db.commit()
-    return request_dict(db, req, user)
+    return request_dict(db, req, user, viewer=user)
 
 
 def upload_request_document(db: Session, user: User, request_id: int, kind: str, data: bytes) -> dict:
@@ -309,7 +312,7 @@ def upload_request_document(db: Session, user: User, request_id: int, kind: str,
     doc.file_path, doc.content_type, doc.size_bytes, doc.uploaded_at = path, storage.MEDIA_TYPES[ext], len(data), _now()
     db.commit()
     storage.delete(old_path)
-    return request_dict(db, req, user)
+    return request_dict(db, req, user, viewer=user)
 
 
 def submit_vehicle_change(db: Session, user: User, request_id: int) -> dict:
@@ -338,7 +341,7 @@ def submit_vehicle_change(db: Session, user: User, request_id: int) -> dict:
     req.status, req.submitted_at = "pending", _now()
     notification_service.driver_request(db, req, user)
     db.commit()
-    return request_dict(db, req, user)
+    return request_dict(db, req, user, viewer=user)
 
 
 def _approve_vehicle_change(db: Session, admin: User, req: DriverRequest, driver: User) -> None:

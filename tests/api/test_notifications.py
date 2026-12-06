@@ -148,10 +148,9 @@ def test_read_and_dismiss_are_per_user(env):
     client, db, w, _ = env
     a = w["alpha"]
     _ship(db, a, 25)
-    set_tenant(db, a["org"].id)
-    notification_service.notify(db, organization_id=a["org"].id, kind="ticket_new", title="تیکت", message="پیام", link="/app/tickets/1")
-    db.commit()
-    set_tenant(db, None)
+    ticket = client.post("/tickets/", headers=_auth(a["ali"]),
+                         data={"category": "payment", "body": "پیام آزمایشی", "order_id": a["order"].id})
+    assert ticket.status_code == 201
     first, second = _list(client, a["admin"])["items"]
 
     assert client.put(f"/notifications/{first['id']}/read", headers=_auth(a["admin"])).status_code == 200

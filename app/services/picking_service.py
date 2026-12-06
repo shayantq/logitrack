@@ -29,7 +29,7 @@ from app.models import (
 )
 from app.services import (
     work_claim_service,
-    catalog_service, dispatch_service, event_bus, location_service, stock_document_service, stock_ledger,
+    catalog_service, dispatch_service, event_bus, location_service, order_access, stock_document_service, stock_ledger,
 )
 from app.services.exceptions import ConflictError, NotFoundError
 from app.services.putaway_service import ScanMismatchError, matches_product
@@ -268,7 +268,9 @@ def _refresh_list(pick_list: PickList) -> None:
 
 
 def _lock_line(db: Session, user: User, line_id: int) -> PickLine:
-    line = db.query(PickLine).filter(PickLine.id == line_id).populate_existing().with_for_update().first()
+    line = db.query(PickLine).filter(
+        PickLine.id == line_id, PickLine.order_id.in_(order_access.ids(db, user)),
+    ).populate_existing().with_for_update().first()
     if line is None:
         raise NotFoundError("سطر برداشت یافت نشد.")
     location_service.scope_warehouse_work(user, line.warehouse_id)
@@ -398,6 +400,9 @@ def cancel_list(db: Session, user: User, pick_list_id: int, reason: str) -> dict
         if pick_list is None:
             raise NotFoundError("فهرست برداشت یافت نشد.")
         location_service.scope_warehouse(user, pick_list.warehouse_id)
+        if db.query(PickLine.id).filter(PickLine.pick_list_id == pick_list.id,
+                                       PickLine.order_id.not_in(order_access.ids(db, user))).first():
+            raise ConflictError("انبار مبدأ سفارش‌های این فهرست باید توسط مدیر سازمان بررسی شود.")
         if pick_list.status in ("picked", "canceled"):
             raise ConflictError("این فهرست بسته شده است.")
         if any(line.picked_quantity for line in pick_list.lines):
@@ -508,7 +513,7 @@ def cancel_for_order(db: Session, user: User | None, order: Order) -> None:
 # خواندن
 # ---------------------------------------------------------------------------
 def _serialize(pick_list: PickList, orders: dict[int, Order], codes: dict[int, str], warehouse_code: str | None) -> dict:
-    lines = pick_list.lines
+    lines = [line for line in pick_list.lines if line.order_id in orders]
     return {
         "id": pick_list.id, "code": pick_list.code, "strategy": pick_list.strategy,
         "strategy_label": PICK_STRATEGY_LABELS[pick_list.strategy], "status": pick_list.status,
@@ -533,9 +538,9 @@ def _serialize(pick_list: PickList, orders: dict[int, Order], codes: dict[int, s
     }
 
 
-def _context(db: Session, lists: list[PickList]) -> tuple[dict, dict, dict]:
+def _context(db: Session, user: User, lists: list[PickList]) -> tuple[dict, dict, dict]:
     order_ids = {ln.order_id for pl in lists for ln in pl.lines}
-    orders = {o.id: o for o in db.query(Order).filter(Order.id.in_(order_ids or {-1})).all()}
+    orders = {o.id: o for o in order_access.orders(db, user).filter(Order.id.in_(order_ids)).all()}
     loc_ids = {ln.location_id for pl in lists for ln in pl.lines} | {pl.zone_location_id for pl in lists} \
         | {pl.staging_location_id for pl in lists}
     codes = {loc.id: loc.code for loc in db.query(Location).filter(Location.id.in_({i for i in loc_ids if i} or {-1})).all()}
@@ -549,7 +554,7 @@ def get_pick_list(db: Session, user: User, pick_list_id: int) -> dict:
     if pick_list is None:
         raise NotFoundError("فهرست برداشت یافت نشد.")
     location_service.scope_warehouse_work(user, pick_list.warehouse_id)
-    orders, codes, warehouses = _context(db, [pick_list])
+    orders, codes, warehouses = _context(db, user, [pick_list])
     return _serialize(pick_list, orders, codes, warehouses.get(pick_list.warehouse_id))
 
 
@@ -563,6 +568,6 @@ def list_pick_lists(db: Session, user: User, *, warehouse_id: int | None = None,
     elif status:
         query = query.filter(PickList.status == status)
     lists = query.order_by(PickList.id.desc()).limit(100).all()
-    orders, codes, warehouses = _context(db, lists)
+    orders, codes, warehouses = _context(db, user, lists)
     return [_serialize(pl, orders, codes, warehouses.get(pl.warehouse_id)) for pl in lists]
 

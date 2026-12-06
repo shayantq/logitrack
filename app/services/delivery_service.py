@@ -1,7 +1,7 @@
 """
 مدرک تحویل و تلاش‌های تحویل هر سفارش (docs/productivity.md، B2).
 
-عکس مدرک آدرس عمومی ندارد: فقط کارکنان همان سازمان و راننده همان تلاش آن را می‌بینند و مشاهده کارکنان
+عکس مدرک آدرس عمومی ندارد: دسترسی کارکنان تابع انبار سفارش است و راننده مدرک تلاش خودش را می‌بیند. مشاهده کارکنان
 در گزارش فعالیت ثبت می‌شود. صفحه رهگیری مشتری هیچ‌کدام از این‌ها را نشان نمی‌دهد.
 """
 import hashlib
@@ -9,13 +9,14 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core import storage
 from app.models import Order, User, Vehicle
 from app.models_productivity import DeliveryAttempt, DeliveryEvidence, DeliveryEvidenceEvent, DeliveryEvidenceNote
-from app.services import audit_service, stock_document_service
-from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
+from app.services import audit_service, order_access, stock_document_service
+from app.services.exceptions import ConflictError, DomainError, ForbiddenError, NotFoundError
 
 logger = logging.getLogger("pasineh")
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
@@ -32,15 +33,14 @@ def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _order(db: Session, user: User, order_id: int) -> Order:
-    order = db.get(Order, order_id)
-    if order is None or user.role not in ("org_admin", "warehouse_manager", "driver"):
+def _order(db: Session, user: User, order_id: int, *, for_update: bool = False) -> Order:
+    if user.role not in ("org_admin", "warehouse_manager", "driver"):
         raise NotFoundError("سفارش مورد نظر یافت نشد.")
-    return order
+    return order_access.get(db, user, order_id, for_update=for_update)
 
 
 def _attempt(db: Session, user: User, order_id: int, attempt_no: int, *, for_update: bool = False) -> DeliveryAttempt:
-    order = _order(db, user, order_id)
+    order = _order(db, user, order_id, for_update=for_update)
     query = db.query(DeliveryAttempt).filter(DeliveryAttempt.order_id == order.id, DeliveryAttempt.attempt_no == attempt_no)
     attempt = (query.populate_existing().with_for_update() if for_update else query).first()
     # راننده فقط تلاش خودش را می‌بیند؛ 404 تا وجود تلاش دیگران فاش نشود
@@ -158,24 +158,33 @@ def _serve(db: Session, user: User, order_id: int, attempt_no: int, row: Deliver
         logger.error("hash فایل مدرک تحویل نمی‌خواند: evidence_id=%s", row.id)
         raise ConflictError("فایل با hash ثبت‌شده نمی‌خواند و نمایش داده نمی‌شود.")
     if user.role != "driver":
-        order = db.get(Order, order_id)
-        audit_service.record(db, user, "order.delivery_photo_view", f"عکس تلاش {attempt_no} سفارش {order.tracking_code} دیده شد",
-                             target_type="order", target_id=order_id, target_label=order.tracking_code)
+        try:
+            audit_service.log(db, user, "order.delivery_photo_view", "فایل مدرک تحویل مشاهده شد",
+                              target_type="order", target_id=order_id, details={"attempt_no": attempt_no, "evidence_id": row.id})
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.warning("Delivery proof audit unavailable: %s", type(exc).__name__)
+            raise DomainError("ثبت ممیزی در دسترس نیست؛ دوباره تلاش کنید.", status_code=503) from None
     return path, storage.MEDIA_TYPES[path.suffix.lstrip(".")]
 
 
-def evidence_file(db: Session, user: User, order_id: int, attempt_no: int, evidence_id: int):
-    attempt = _attempt(db, user, order_id, attempt_no)
-    row = db.query(DeliveryEvidence).filter(DeliveryEvidence.id == evidence_id, DeliveryEvidence.attempt_id == attempt.id).first()
-    if row is None:
-        raise NotFoundError("این مدرک یافت نشد.")
+def evidence_file(db: Session, user: User, order_id: int, attempt_no: int, evidence_id: int | None):
+    try:
+        attempt = _attempt(db, user, order_id, attempt_no)
+        query = db.query(DeliveryEvidence).filter(DeliveryEvidence.attempt_id == attempt.id)
+        if evidence_id is not None:
+            query = query.filter(DeliveryEvidence.id == evidence_id)
+        row = query.order_by(DeliveryEvidence.id.desc()).first()
+        if row is None:
+            raise NotFoundError("این مدرک یافت نشد." if evidence_id is not None else "برای این تلاش عکسی ثبت نشده است.")
+    except NotFoundError:
+        audit_service.record(db, user, "order.delivery_photo_denied", "درخواست دریافت فایل مدرک تحویل رد شد",
+                             target_type="order")
+        raise
     return _serve(db, user, order_id, attempt_no, row)
 
 
 def photo_file(db: Session, user: User, order_id: int, attempt_no: int):
     """مسیر قدیمی: تازه‌ترین مدرک همان تلاش."""
-    attempt = _attempt(db, user, order_id, attempt_no)
-    row = db.query(DeliveryEvidence).filter(DeliveryEvidence.attempt_id == attempt.id).order_by(DeliveryEvidence.id.desc()).first()
-    if row is None:
-        raise NotFoundError("برای این تلاش عکسی ثبت نشده است.")
-    return _serve(db, user, order_id, attempt_no, row)
+    return evidence_file(db, user, order_id, attempt_no, None)

@@ -30,8 +30,10 @@ def env(api_env):
         db.add(org)
         db.commit()
         set_tenant(db, org.id)
+        warehouse = default_warehouse(db, org.id)
         admin = User(username=f"{slug}_admin", email=f"{slug}a@x.io", role=RoleEnum.ORG_ADMIN, hashed_password=h)
-        manager = User(username=f"{slug}_mgr", email=f"{slug}m@x.io", role=RoleEnum.WAREHOUSE_MANAGER, hashed_password=h)
+        manager = User(username=f"{slug}_mgr", email=f"{slug}m@x.io", role=RoleEnum.WAREHOUSE_MANAGER, hashed_password=h,
+                       warehouse_id=warehouse.id)
         drivers = [User(username=f"{slug}_d{i}", email=f"{slug}d{i}@x.io", role=RoleEnum.DRIVER, hashed_password=h,
                         full_name=f"راننده {i} {slug}", city="تهران") for i in range(2)]
         db.add_all([admin, manager, *drivers])
@@ -41,7 +43,7 @@ def env(api_env):
         product = Product(name="کالا", sku=f"S-{slug}", price=10, weight_kg=2)
         db.add_all([*vehicles, product])
         db.commit()
-        db.add(Inventory(product_id=product.id, warehouse_id=default_warehouse(db, org.id).id, quantity=500))
+        db.add(Inventory(product_id=product.id, warehouse_id=warehouse.id, quantity=500))
         db.commit()
         out[slug] = dict(org=org, admin=admin, manager=manager, drivers=drivers, vehicles=vehicles, product=product)
         set_tenant(db, None)

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.core.wms import FULFILLMENT_LABELS, SHIPMENT_STATUS_LABELS
 from app.models import Order, Package, PackageItem, PickLine, Product, Shipment, User, Vehicle
-from app.services import capacity_service, dispatch_service, epcis_service, event_bus, gs1_service, location_service, stock_ledger
+from app.services import capacity_service, dispatch_service, epcis_service, event_bus, gs1_service, location_service, order_access, stock_ledger
 from app.services.exceptions import ConflictError, NotFoundError
 
 
@@ -27,12 +27,8 @@ def _now() -> datetime:
 
 
 def _order(db: Session, user: User, order_id: int, *, lock: bool = True) -> Order:
-    query = db.query(Order).options(selectinload(Order.items)).filter(Order.id == order_id)
-    order = (query.with_for_update() if lock else query).first()
-    if order is None:
-        raise NotFoundError("سفارش یافت نشد.")
-    location_service.scope_warehouse(user, order.warehouse_id)
-    return order
+    location_service.ensure_staff(user)
+    return order_access.get(db, user, order_id, for_update=lock)
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +146,7 @@ def preview_shipment(db: Session, user: User, data) -> dict:
     vehicle = db.get(Vehicle, data.vehicle_id)
     if vehicle is None:
         raise NotFoundError("خودرو یافت نشد.")
-    orders = db.query(Order).filter(Order.id.in_(data.order_ids)).order_by(Order.id).all()
+    orders = order_access.orders(db, user).filter(Order.id.in_(data.order_ids)).order_by(Order.id).all()
     if len(orders) != len(set(data.order_ids)):
         raise NotFoundError("بعضی سفارش‌ها یافت نشدند.")
     if warehouse_id is not None and any(o.warehouse_id != warehouse_id for o in orders):
@@ -201,7 +197,7 @@ def create_shipment(db: Session, user: User, data) -> dict:
             raise NotFoundError("خودرو یافت نشد.")
         if vehicle.is_active is False or vehicle.status in ("maintenance", "inactive"):
             raise ConflictError("این خودرو فعال نیست.")
-        orders = db.query(Order).filter(Order.id.in_(data.order_ids)).order_by(Order.id).with_for_update().all()
+        orders = order_access.orders(db, user).filter(Order.id.in_(data.order_ids)).order_by(Order.id).with_for_update(of=Order).all()
         if len(orders) != len(set(data.order_ids)):
             raise NotFoundError("بعضی سفارش‌ها یافت نشدند.")
         shipment = Shipment(code=stock_ledger.new_code(db, Shipment, "SH"), status="open", warehouse_id=warehouse_id,
@@ -235,7 +231,7 @@ def _lock_shipment(db: Session, user: User, shipment_id: int) -> Shipment:
 def remove_order(db: Session, user: User, shipment_id: int, order_id: int) -> dict:
     try:
         shipment = _lock_shipment(db, user, shipment_id)
-        order = _order(db, user, order_id)
+        order = _order(db, user, order_id, lock=True)
         if order.shipment_id != shipment.id:
             raise ConflictError("این سفارش در این محموله نیست.")
         order.shipment_id = None
@@ -246,12 +242,21 @@ def remove_order(db: Session, user: User, shipment_id: int, order_id: int) -> di
     return get_shipment(db, user, shipment_id)
 
 
+def _lock_shipment_orders(db: Session, shipment: Shipment) -> list[Order]:
+    orders = db.query(Order).filter(
+        Order.organization_id == shipment.organization_id, Order.shipment_id == shipment.id,
+    ).order_by(Order.id).with_for_update(of=Order).all()
+    if any(order.warehouse_id != shipment.warehouse_id for order in orders):
+        raise ConflictError("انبار مبدأ سفارش‌های این محموله باید توسط مدیر سازمان بررسی شود.")
+    return orders
+
+
 def dispatch(db: Session, user: User, shipment_id: int, note: str | None = None) -> dict:
     """تحویل به راننده: همه سفارش‌های محموله «بارگیری شد» و حواله خروجشان صادر می‌شود (همه یا هیچ)."""
     from app.services import order_service
     try:
         shipment = _lock_shipment(db, user, shipment_id)
-        orders = db.query(Order).filter(Order.shipment_id == shipment.id).order_by(Order.id).with_for_update().all()
+        orders = _lock_shipment_orders(db, shipment)
         if not orders:
             raise ConflictError("این محموله سفارشی ندارد.")
         vehicle = db.get(Vehicle, shipment.vehicle_id) if shipment.vehicle_id else None
@@ -288,7 +293,7 @@ def close(db: Session, user: User, shipment_id: int) -> dict:
         location_service.scope_warehouse(user, shipment.warehouse_id)
         if shipment.status != "dispatched":
             raise ConflictError(f"محموله {shipment.code} {SHIPMENT_STATUS_LABELS[shipment.status]} است و بسته نمی‌شود.")
-        orders = db.query(Order).filter(Order.shipment_id == shipment.id).all()
+        orders = _lock_shipment_orders(db, shipment)
         open_orders = [o.tracking_code for o in orders if o.status in ("picked_up", "in_transit", "assigned", "picking_up")
                        or (o.status == "failed" and o.failure_resolution in (None, "dispute"))]
         if open_orders:
@@ -311,7 +316,7 @@ def close(db: Session, user: User, shipment_id: int) -> dict:
 def cancel(db: Session, user: User, shipment_id: int) -> dict:
     try:
         shipment = _lock_shipment(db, user, shipment_id)
-        for order in db.query(Order).filter(Order.shipment_id == shipment.id).all():
+        for order in _lock_shipment_orders(db, shipment):
             order.shipment_id = None
         shipment.status = "canceled"
         db.commit()
@@ -321,8 +326,8 @@ def cancel(db: Session, user: User, shipment_id: int) -> dict:
     return get_shipment(db, user, shipment_id)
 
 
-def _serialize(db: Session, shipment: Shipment) -> dict:
-    orders = db.query(Order).filter(Order.shipment_id == shipment.id).order_by(Order.id).all()
+def _serialize(db: Session, user: User, shipment: Shipment) -> dict:
+    orders = order_access.orders(db, user).filter(Order.shipment_id == shipment.id).order_by(Order.id).all()
     weight, volume = _load(db, [o.id for o in orders])
     vehicle = shipment.vehicle
     limit_weight = capacity_service.weight_limit(vehicle) if vehicle else None
@@ -344,7 +349,7 @@ def get_shipment(db: Session, user: User, shipment_id: int) -> dict:
     if shipment is None:
         raise NotFoundError("محموله یافت نشد.")
     location_service.scope_warehouse(user, shipment.warehouse_id)
-    return _serialize(db, shipment)
+    return _serialize(db, user, shipment)
 
 
 def list_shipments(db: Session, user: User, *, warehouse_id: int | None = None, status: str | None = None) -> list[dict]:
@@ -354,7 +359,7 @@ def list_shipments(db: Session, user: User, *, warehouse_id: int | None = None, 
         query = query.filter(Shipment.warehouse_id == warehouse_id)
     if status:
         query = query.filter(Shipment.status == status)
-    return [_serialize(db, s) for s in query.order_by(Shipment.id.desc()).limit(100).all()]
+    return [_serialize(db, user, s) for s in query.order_by(Shipment.id.desc()).limit(100).all()]
 
 
 def packing_queue(db: Session, user: User, warehouse_id: int | None) -> list[dict]:

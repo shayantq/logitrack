@@ -12,7 +12,7 @@ from app.models import ACTIVE_ORDER_STATUSES, DriverProfile, DriverTimeOff, Orde
 from app.models_fulfillment import PickLine, PickList
 from app.models_operations import InboundReceipt, Location, PutawayTask
 from app.models_productivity import ACTIVE_EXCEPTION_STATUSES, OperationException
-from app.services import analytics_service, capacity_service, dispatch_service, location_service, permission_service
+from app.services import analytics_service, capacity_service, dispatch_service, location_service, order_access, permission_service
 from app.services.exception_service import TEAM_LABELS
 from app.services.exceptions import ForbiddenError
 from app.services.stock_position_service import OPEN_RECEIPT_STATUSES
@@ -69,12 +69,12 @@ def capacity(db: Session, user: User, day: date) -> dict:
     role = _role(user)
     if role not in ("org_admin", "warehouse_manager", "fleet_manager"):
         raise ForbiddenError("این نما برای نقش شما باز نیست.")
-    warehouse_id = user.warehouse_id if role == "warehouse_manager" else None
+    warehouse_id = location_service.scope_warehouse(user, None) if role == "warehouse_manager" else None
     lo = dispatch_service.local_to_utc(datetime.combine(day, time.min))
     hi = dispatch_service.local_to_utc(datetime.combine(day + timedelta(days=1), time.min))
-    query = db.query(Order).filter(Order.status.in_(ACTIVE_ORDER_STATUSES), Order.delivery_window_start >= lo, Order.delivery_window_start < hi)
-    if warehouse_id:
-        query = query.filter(Order.warehouse_id == warehouse_id)
+    query = order_access.orders(db, user).filter(
+        Order.status.in_(ACTIVE_ORDER_STATUSES), Order.delivery_window_start >= lo, Order.delivery_window_start < hi,
+    )
     orders = query.all()
     volumes = capacity_service.order_volumes(db, [o.id for o in orders])
     warnings: list[dict] = []

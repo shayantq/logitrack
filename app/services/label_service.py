@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.iran import fa_digits, latin_digits
 from app.core.wms import LOCATION_TYPES
 from app.models import LabelPrint, Location, Order, Package, Product, User, Warehouse
-from app.services import audit_service, epcis_service, gs1_service, location_service, messaging, permission_service
+from app.services import audit_service, epcis_service, gs1_service, location_service, messaging, order_access, permission_service
 from app.services.exceptions import ConflictError, NotFoundError
 from app.services.report_builder import _rtl  # noqa: F401  (ثبت فونت Vazirmatn هنگام import)
 
@@ -52,12 +52,9 @@ def _targets(db: Session, user: User, label_type: str, ids: list[int]) -> list:
             location_service.scope_warehouse(user, loc.warehouse_id)
     if label_type == "package":
         order_ids = {row.order_id for row in rows}
-        warehouse = location_service.scope_warehouse(user, None)
-        orders = db.query(Order).filter(Order.id.in_(order_ids))
-        if warehouse is not None:
-            orders = orders.filter(Order.warehouse_id == warehouse)
+        orders = order_access.orders(db, user).filter(Order.id.in_(order_ids))
         # Packing and printing take the same order lock, so a repack cannot replace these rows during issuance.
-        if len(orders.order_by(Order.id).with_for_update().all()) != len(order_ids):
+        if len(orders.order_by(Order.id).with_for_update(of=Order).all()) != len(order_ids):
             raise NotFoundError("بعضی از بسته‌های انتخاب‌شده در انبار شما یافت نشدند.")
         rows = query.populate_existing().all()
         if len(rows) != len(set(ids)):
@@ -243,6 +240,9 @@ def packages(db: Session, user: User, *, warehouse_id: int | None, search: str |
 def history(db: Session, user: User, *, label_type: str | None = None, limit: int = 100) -> list[dict]:
     permission_service.ensure(db, user, "labels.print")
     query = db.query(LabelPrint)
+    if user.role != "org_admin":
+        visible_packages = db.query(Package.id).filter(Package.order_id.in_(order_access.ids(db, user)))
+        query = query.filter(or_(LabelPrint.label_type != "package", LabelPrint.target_id.in_(visible_packages)))
     if label_type:
         query = query.filter(LabelPrint.label_type == label_type)
     rows = query.order_by(LabelPrint.printed_at.desc(), LabelPrint.id.desc()).limit(min(limit, 500)).all()

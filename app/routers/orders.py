@@ -14,7 +14,7 @@ from app.schemas.order import (
 )
 from app.schemas.order_query import OrderListQuery, OrderPage
 from app.schemas.action_center import BulkIn, BulkOut, OrderTimelineOut, PriorityIn
-from app.services import bulk_service, delivery_service, order_service, order_timeline_service
+from app.services import bulk_service, delivery_service, order_access, order_service, order_timeline_service
 from app.services.exceptions import DomainError
 
 router = APIRouter(
@@ -28,12 +28,14 @@ def get_dashboard_stats(
     db: db_dependency,
     user=Depends(require_role([RoleEnum.ORG_ADMIN, RoleEnum.WAREHOUSE_MANAGER]))
 ):
-    total_orders = db.query(Order).count()
-    active_orders = db.query(Order).filter(Order.status.in_(ACTIVE_ORDER_STATUSES)).count()
+    orders = order_access.orders(db, user)
+    active = orders.filter(Order.status.in_(ACTIVE_ORDER_STATUSES))
+    total_orders = orders.count()
+    active_orders = active.count()
     available_vehicles = db.query(Vehicle).filter(Vehicle.status == 'available').count()
     # خودروهایی که الان سفارش فعال دارند (از مرحله ۷ وضعیت «مشغول» تنظیم نمی‌شود)
-    busy_vehicles = db.query(Order.vehicle_id).filter(Order.status.in_(ACTIVE_ORDER_STATUSES), Order.vehicle_id.isnot(None)).distinct().count()
-    recent_orders = db.query(Order).order_by(Order.id.desc()).limit(5).all()
+    busy_vehicles = active.with_entities(Order.vehicle_id).filter(Order.vehicle_id.is_not(None)).distinct().count()
+    recent_orders = orders.order_by(Order.id.desc()).limit(5).all()
 
     return {
         "metrics": {
@@ -90,7 +92,7 @@ def set_priority(data: PriorityIn, db: db_dependency, user: user_dependency, ord
 @router.get('/{order_id}', status_code=status.HTTP_200_OK, response_model=OrderDetailResponse, summary="🔍 جزئیات کامل سفارش + تاریخچه وضعیت")
 def get_order_by_id(db: db_dependency, user: user_dependency, order_id: int = Path(gt=0)):
     """
-    **سطح دسترسی:** ادمین و مدیر انبار همه سفارش‌ها؛ راننده فقط سفارش‌های خودروی خودش.
+    **سطح دسترسی:** ادمین سازمان، مدیر انبار مبدأ یا رانندهٔ خودروی سفارش در محدوده مجاز.
     """
     try:
         return OrderDetailResponse.from_order(order_service.get_order(db, user, order_id))
@@ -186,7 +188,7 @@ def attempt_evidence_file(db: db_dependency, user: user_dependency, order_id: in
         path, media_type = delivery_service.evidence_file(db, user, order_id, attempt_no, evidence_id)
     except DomainError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
 @router.get('/{order_id}/attempts/{attempt_no}/photo', summary="📷 مشاهده عکس مدرک تحویل (ثبت در گزارش فعالیت)")
@@ -195,7 +197,7 @@ def attempt_photo(db: db_dependency, user: user_dependency, order_id: int = Path
         path, media_type = delivery_service.photo_file(db, user, order_id, attempt_no)
     except DomainError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
-    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, max-age=300"})
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
 @router.delete('/{order_id}', status_code=status.HTTP_204_NO_CONTENT, summary="❌ حذف کامل سفارش")

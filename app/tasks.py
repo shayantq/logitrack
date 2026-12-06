@@ -523,6 +523,7 @@ def build_report_file(db, organization_id: int, user, report: str, fmt: str, par
     """هم در Celery و هم در تست‌ها استفاده می‌شود."""
     from datetime import date as _date
     from app.services import report_builder, report_data
+    report_data.check_access(user, report, db)
     clean = {k: (_date.fromisoformat(v) if k.startswith("date_") and isinstance(v, str) else v) for k, v in (params or {}).items() if v not in (None, "")}
     rep = report_data.BUILDERS[report](db, user, **clean)
     org = report_data.organization(db, organization_id)
@@ -535,7 +536,8 @@ def build_report_file(db, organization_id: int, user, report: str, fmt: str, par
         content, ext, ctype = report_builder.to_csv(rep, branding, now), "csv", "text/csv; charset=utf-8"
     else:
         content, ext, ctype = report_builder.to_excel(rep, branding, now), "xlsx", XLSX_TYPE
-    return {"organization_id": organization_id, "filename": f"{rep.filename}_{stamp}.{ext}", "content_type": ctype,
+    return {"organization_id": organization_id, "scope": report_data.result_scope(user),
+            "filename": f"{rep.filename}_{stamp}.{ext}", "content_type": ctype,
             "content_b64": base64.b64encode(content).decode("utf-8")}
 
 
@@ -545,7 +547,7 @@ def generate_report_task(organization_id, user_id, report, fmt, params=None):
     db = _tenant_session(organization_id)
     try:
         user = db.get(User, user_id)
-        if user is None or user.organization_id != organization_id:
+        if user is None or not user.is_active or user.organization_id != organization_id:
             raise TaskContextError("سازنده گزارش عضو این سازمان نیست.")
         return build_report_file(db, organization_id, user, report, fmt, params or {})
     finally:

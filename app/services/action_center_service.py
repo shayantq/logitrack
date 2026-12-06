@@ -171,6 +171,10 @@ def _org_cards(db: Session, user: User) -> list[Card]:
         ]
     if role == "org_admin":
         cards += [
+            Card("orders_missing_warehouse", "warning", 87, "سفارش‌های بدون انبار مبدأ",
+                 "انبار این سفارش‌ها هنوز مشخص نیست.", "ادمین سازمان",
+                 "سفارش‌ها را با سوابق ارسال تطبیق دهید.", "بازبینی سفارش‌ها",
+                 **_orders(db, user, view="unassigned_warehouse")),
             Card("adjustment_approvals", "warning", 88, "اصلاح‌های موجودی منتظر تأیید دوم",
                  "این اصلاح‌ها از سقف سازمان بیشتر بوده‌اند و تا تأیید شما اجرا نمی‌شوند.", "ادمین سازمان", "مدرک را بررسی و تأیید یا رد کنید.", "بررسی درخواست‌ها",
                  link="/app/exceptions", api="/adjustment-approvals", query={"status": "pending"},

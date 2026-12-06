@@ -14,7 +14,7 @@ from app.core.wms import PENDING
 from app.models import ACTIVE_ORDER_STATUSES, Order, Shipment, StockReservation, User, Vehicle
 from app.models_operations import Location
 from app.models_productivity import ContactAttempt, DriverReturn, DriverReturnLine, OrderHandover
-from app.services import audit_service, capacity_service, control_settings, notification_service, order_service, stock_ledger
+from app.services import audit_service, capacity_service, control_settings, notification_service, order_access, order_service, stock_ledger
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 STAFF = ("org_admin", "warehouse_manager")
@@ -33,13 +33,7 @@ def _name(user: User | None) -> str | None:
 def _order_for_staff(db: Session, user: User, order_id: int, *, lock: bool = False) -> Order:
     if user.role not in STAFF:
         raise ForbiddenError()
-    query = db.query(Order).options(selectinload(Order.items)).filter(Order.id == order_id)
-    order = (query.with_for_update() if lock else query).first()
-    if order is None:
-        raise NotFoundError("سفارش مورد نظر یافت نشد.")
-    if user.role == "warehouse_manager" and order.warehouse_id != user.warehouse_id:
-        raise ForbiddenError("این سفارش از انبار شما ارسال نمی‌شود.")
-    return order
+    return order_access.get(db, user, order_id, for_update=lock)
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +183,7 @@ def respond_mission(db: Session, user: User, order_id: int, data) -> Order:
     condition = (Order.id == order_id, Order.driver_id == user.id, Order.status == "assigned", Order.assignment_state == "pending")
     values = ({Order.assignment_state: "accepted", Order.assignment_deadline: None} if data.accept
               else {Order.assignment_state: None, Order.assignment_deadline: None, Order.vehicle_id: None, Order.driver_id: None, Order.status: "pending"})
-    changed = db.query(Order).filter(*condition).update(values, synchronize_session=False)
+    changed = order_access.orders(db, user).filter(*condition).update(values, synchronize_session=False)
     if not changed:
         db.rollback()
         raise ConflictError("این مأموریت دیگر منتظر پاسخ شما نیست.")
@@ -223,10 +217,12 @@ def out_of_service(db: Session, user: User, vehicle_id: int, data) -> dict:
         db.flush()
         orders = db.query(Order).options(selectinload(Order.items)).filter(
             Order.vehicle_id == vehicle.id, Order.status.in_(ACTIVE_ORDER_STATUSES)).order_by(Order.priority.desc(), Order.id).with_for_update().all()
+        visible_order_ids = {order_id for (order_id,) in order_access.ids(db, user).filter(Order.vehicle_id == vehicle.id)}
         result = {"reassigned": [], "unassigned": [], "handover_needed": []}
         for order in orders:
             if order.status in ("picked_up", "in_transit"):
-                result["handover_needed"].append(order.tracking_code)
+                if order.id in visible_order_ids:
+                    result["handover_needed"].append(order.tracking_code)
                 order_service.record_history(db, order, order.status, order.status, user, f"خودرو از سرویس خارج شد: {data.reason}"[:500])
                 continue
             shipment = db.get(Shipment, order.shipment_id) if order.shipment_id else None
@@ -239,12 +235,14 @@ def out_of_service(db: Session, user: User, vehicle_id: int, data) -> dict:
                 mark_assigned(db, order)
                 note = f"جابه‌جایی به خودرو {target.license_plate}: {data.reason}"
                 notification_service.order_assigned(db, order)
-                result["reassigned"].append(order.tracking_code)
+                if order.id in visible_order_ids:
+                    result["reassigned"].append(order.tracking_code)
             else:
                 order.vehicle_id, order.driver_id, order.status = None, None, "pending"
                 order.assignment_state, order.assignment_deadline = None, None
                 note = f"خودروی جایگزین پیدا نشد: {data.reason}"
-                result["unassigned"].append(order.tracking_code)
+                if order.id in visible_order_ids:
+                    result["unassigned"].append(order.tracking_code)
             order_service.record_history(db, order, previous, order.status, user, note[:500])
         db.commit()
         return result
@@ -269,9 +267,7 @@ def _handover_out(db: Session, row: OrderHandover) -> dict:
 
 def request_handover(db: Session, user: User, order_id: int, data) -> dict:
     try:
-        order = db.query(Order).options(selectinload(Order.items)).filter(Order.id == order_id).with_for_update().first()
-        if order is None:
-            raise NotFoundError("سفارش مورد نظر یافت نشد.")
+        order = order_access.get(db, user, order_id, for_update=True)
         if user.role == "driver":
             if order.driver_id != user.id:
                 raise NotFoundError("سفارش مورد نظر یافت نشد.")
@@ -310,16 +306,18 @@ def request_handover(db: Session, user: User, order_id: int, data) -> dict:
 def respond_handover(db: Session, user: User, handover_id: int, data) -> dict:
     """راننده مقصد با شمارش کالا تأیید می‌کند؛ سفارش فقط همان موقع به او می‌رسد."""
     try:
-        row = db.query(OrderHandover).filter(OrderHandover.id == handover_id).with_for_update().first()
+        row = db.query(OrderHandover).filter(
+            OrderHandover.id == handover_id, OrderHandover.order_id.in_(order_access.ids(db, user)),
+        ).with_for_update().first()
         if row is None:
             raise NotFoundError("این تحویل یافت نشد.")
         if user.role != "org_admin" and row.to_driver_id != user.id:
             raise NotFoundError("این تحویل یافت نشد.")
         if row.status != "requested":
             raise ConflictError("این تحویل قبلاً پاسخ گرفته است.")
-        order = db.query(Order).options(selectinload(Order.items)).filter(Order.id == row.order_id).with_for_update().first()
+        order = order_access.get(db, user, row.order_id, for_update=True)
         if data.accept:
-            if order is None or order.status not in ("picked_up", "in_transit") or order.vehicle_id != row.from_vehicle_id:
+            if order.status not in ("picked_up", "in_transit") or order.vehicle_id != row.from_vehicle_id:
                 raise ConflictError("وضعیت این سفارش عوض شده و تحویل دیگر معتبر نیست.")
             order.vehicle_id, order.driver_id = row.to_vehicle_id, row.to_driver_id
             order_service.record_history(db, order, order.status, order.status, user, "بار تحویل راننده تازه شد" + (f": {data.note}" if data.note else ""))
@@ -336,7 +334,9 @@ def respond_handover(db: Session, user: User, handover_id: int, data) -> dict:
 def my_handovers(db: Session, user: User) -> list[dict]:
     if user.role != "driver":
         raise ForbiddenError()
-    rows = db.query(OrderHandover).filter(OrderHandover.to_driver_id == user.id, OrderHandover.status == "requested").order_by(OrderHandover.id).all()
+    rows = db.query(OrderHandover).filter(
+        OrderHandover.to_driver_id == user.id, OrderHandover.status == "requested", OrderHandover.order_id.in_(order_access.ids(db, user)),
+    ).order_by(OrderHandover.id).all()
     return [_handover_out(db, r) for r in rows]
 
 

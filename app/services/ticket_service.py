@@ -24,7 +24,7 @@ from app.core import storage
 from app.core.iran import latin_digits
 from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_tenant
 from app.models import Customer, Order, Organization, Ticket, TicketMessage, User, Vehicle
-from app.services import notification_service
+from app.services import notification_service, order_access
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 ORG_STAFF = ("org_admin", "warehouse_manager")
@@ -260,9 +260,7 @@ def create_ticket(db: Session, user: User, *, category: str, subject: str | None
     source = "driver" if side == "requester" else "org"
     subject = _validate(source, category, subject)
     if order_id is not None:
-        order = db.get(Order, order_id)
-        if order is None:
-            raise NotFoundError("سفارش یافت نشد.")
+        order = order_access.get(db, user, order_id)
         if source == "driver":
             vehicle = db.get(Vehicle, order.vehicle_id) if order.vehicle_id else None
             if order.driver_id != user.id and not (vehicle and vehicle.driver_id == user.id):
@@ -325,10 +323,19 @@ def create_customer_ticket(db: Session, tracking_code: str, phone_last4: str, *,
 # ---------------------------------------------------------------------------
 # خواندن
 # ---------------------------------------------------------------------------
+def _scoped_tickets(db: Session, user: User):
+    query = db.query(Ticket)
+    if side_of(user) != "platform":
+        query = query.filter(Ticket.organization_id == user.organization_id)
+    if user.role in ("warehouse_manager", "driver"):
+        query = query.filter(or_(Ticket.order_id.is_(None), Ticket.order_id.in_(order_access.ids(db, user))))
+    return query
+
+
 def list_tickets(db: Session, user: User, *, status: str | None = None, waiting: bool = False,
                  source: str | None = None, q: str | None = None) -> list[dict]:
     side = side_of(user)
-    query = db.query(Ticket)
+    query = _scoped_tickets(db, user)
     if side == "requester":
         query = query.filter(Ticket.requester_user_id == user.id)
     elif side == "platform":
@@ -350,7 +357,7 @@ def list_tickets(db: Session, user: User, *, status: str | None = None, waiting:
 
 def summary(db: Session, user: User) -> dict:
     side = side_of(user)
-    query = db.query(Ticket).filter(Ticket.status == "open")
+    query = _scoped_tickets(db, user).filter(Ticket.status == "open")
     if side == "requester":
         query = query.filter(Ticket.requester_user_id == user.id, Ticket.waiting_on == "requester")
     elif side == "org":
@@ -360,15 +367,15 @@ def summary(db: Session, user: User) -> dict:
     return {"needs_action": query.count()}
 
 
-def _load(db: Session, ticket_id: int) -> Ticket:
-    ticket = db.get(Ticket, ticket_id)
+def _load(db: Session, user: User, ticket_id: int) -> Ticket:
+    ticket = _scoped_tickets(db, user).filter(Ticket.id == ticket_id).first()
     if ticket is None:
         raise NotFoundError("تیکت یافت نشد.")
     return ticket
 
 
 def get_ticket(db: Session, user: User, ticket_id: int) -> dict:
-    ticket = _load(db, ticket_id)
+    ticket = _load(db, user, ticket_id)
     return _detail(db, ticket, _check_access(user, ticket))
 
 
@@ -377,7 +384,7 @@ def get_ticket(db: Session, user: User, ticket_id: int) -> dict:
 # ---------------------------------------------------------------------------
 def post_message(db: Session, user: User, ticket_id: int, body: str, visibility: str = "all",
                  attachment: bytes | None = None) -> dict:
-    ticket = _load(db, ticket_id)
+    ticket = _load(db, user, ticket_id)
     side = _check_access(user, ticket)
     if visibility not in {o["visibility"] for o in reply_options(ticket, side)}:
         raise ConflictError("این نوع پیام برای این تیکت مجاز نیست." if ticket.status != "closed" else "این تیکت بسته شده است.")
@@ -391,7 +398,7 @@ def post_message(db: Session, user: User, ticket_id: int, body: str, visibility:
 
 
 def escalate(db: Session, user: User, ticket_id: int, reason: str) -> dict:
-    ticket = _load(db, ticket_id)
+    ticket = _load(db, user, ticket_id)
     side = _check_access(user, ticket)
     if side != "org" or ticket.source == "org":
         raise ForbiddenError("فقط سازمان می‌تواند تیکت مشتری یا راننده را به پشتیبانی پسینه ارجاع دهد.")
@@ -408,7 +415,7 @@ def escalate(db: Session, user: User, ticket_id: int, reason: str) -> dict:
 
 
 def resolve(db: Session, user: User, ticket_id: int) -> dict:
-    ticket = _load(db, ticket_id)
+    ticket = _load(db, user, ticket_id)
     side = _check_access(user, ticket)
     detail = _detail(db, ticket, side)
     if not detail["can_resolve"]:
@@ -427,7 +434,7 @@ def resolve(db: Session, user: User, ticket_id: int) -> dict:
 
 
 def close(db: Session, user: User, ticket_id: int) -> dict:
-    ticket = _load(db, ticket_id)
+    ticket = _load(db, user, ticket_id)
     side = _check_access(user, ticket)
     if not _detail(db, ticket, side)["can_close"]:
         raise ForbiddenError("اجازه بستن این تیکت را ندارید.")
@@ -441,7 +448,7 @@ def close(db: Session, user: User, ticket_id: int) -> dict:
 
 def update(db: Session, user: User, ticket_id: int, *, priority: str | None = None, assignee_id: int | None = None,
            unassign: bool = False) -> dict:
-    ticket = _load(db, ticket_id)
+    ticket = _load(db, user, ticket_id)
     side = _check_access(user, ticket)
     if side != "org" or ticket.source == "org":
         raise ForbiddenError("فقط سازمان اولویت و مسئول تیکت‌های مشتری و راننده را تعیین می‌کند.")
@@ -470,7 +477,7 @@ def attachment_of(db: Session, user: User | None, ticket: Ticket, message_id: in
 
 
 def attachment(db: Session, user: User, ticket_id: int, message_id: int):
-    ticket = _load(db, ticket_id)
+    ticket = _load(db, user, ticket_id)
     return attachment_of(db, user, ticket, message_id, _check_access(user, ticket))
 
 

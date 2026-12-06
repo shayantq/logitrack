@@ -14,6 +14,7 @@ from app.models import (
     DriverDocument, DriverProfile, DriverShift, DriverTimeOff, Order, Organization, RoleEnum, User, Vehicle,
 )
 from app.services.dispatch_service import local_to_utc
+from tests.factories import default_warehouse
 
 PASSWORD = "secret123"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -75,10 +76,11 @@ def env(api_env):
 def _order(db, org, vehicle, day, hour=10, status="assigned", kg=100, n=[0]):
     n[0] += 1
     set_tenant(db, org.id)
+    warehouse = default_warehouse(db, org.id)
     o = Order(tracking_code=f"LT-T{n[0]:06d}", status=status, size="m", priority=False,
               delivery_window_start=local_to_utc(datetime.combine(day, time(hour))),
               delivery_window_end=local_to_utc(datetime.combine(day, time(hour + 2))),
-              destination_city="قزوین", total_weight_kg=kg, vehicle_id=vehicle.id)
+              destination_city="قزوین", total_weight_kg=kg, vehicle_id=vehicle.id, warehouse_id=warehouse.id)
     db.add(o)
     db.commit()
     set_tenant(db, None)

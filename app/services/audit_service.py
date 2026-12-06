@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core import request_context
 from app.models import AuditLog, Order, OrderStatusHistory, StockMovement, User
-from app.services import dispatch_service
+from app.services import dispatch_service, order_access
 from app.services.exceptions import ForbiddenError, NotFoundError
 
 CATEGORIES = {
@@ -129,6 +129,11 @@ def list_logs(db: Session, user: User, *, actor_id: int | None = None, category:
               action: str | None = None, target_type: str | None = None, target_id: int | None = None) -> dict:
     _require_admin(user, db)
     query = _filtered(db, actor_id=actor_id, category=category, q=q, action=action, target_type=target_type, target_id=target_id)
+    if user.role != "org_admin":
+        query = query.filter(or_(
+            AuditLog.target_type.is_(None), AuditLog.target_type != "order",
+            AuditLog.target_id.in_(order_access.ids(db, user)),
+        ))
     lo, hi = _bounds(date_from, date_to)
     if lo:
         query = query.filter(AuditLog.created_at >= lo)

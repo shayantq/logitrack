@@ -20,6 +20,8 @@ NO_STORE_PREFIXES = (
     "/driver-signup", "/driver-onboarding", "/driver/profile", "/driver/requests", "/drivers", "/driver-requests",
     "/internal/metrics", "/platform/operations",
     "/platform/organizations/", "/platform/organization-requests", "/platform/support-access",
+    "/orders/", "/map/orders", "/dispatch/orders/", "/search", "/reports/stats", "/reports/task-",
+    "/action-center", "/backorders/", "/labels/", "/notifications/", "/picking/", "/scan/", "/shipping/", "/tickets/",
 )
 
 # دوربین برای عکس مدارک و اسکن بارکد، میکروفون برای ویدیوی احراز هویت، موقعیت برای راننده

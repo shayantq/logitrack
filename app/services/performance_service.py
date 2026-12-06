@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.tenancy import SKIP_TENANT_FILTER, lookup_scope, set_tenant
 from app.models import DriverProfile, DriverRating, DriverShift, Order, Organization, User, Vehicle
-from app.services import commission_service, driver_service, notification_service
+from app.services import commission_service, driver_service, notification_service, order_access
 from app.services.dispatch_service import local_to_utc, to_local
 from app.services.exceptions import ConflictError, ForbiddenError, GoneError, NotFoundError
 
@@ -51,7 +51,7 @@ def today_start_utc() -> datetime:
 # ---------------------------------------------------------------------------
 # آمار
 # ---------------------------------------------------------------------------
-def period_stats(db: Session, driver_ids: list[int], since: datetime | None = None) -> dict[int, dict]:
+def period_stats(db: Session, driver_ids: list[int], since: datetime | None = None, *, viewer: User | None = None) -> dict[int, dict]:
     """برای هر راننده: تحویل موفق/ناموفق، وزن، کرایه، پورسانت و سهم راننده (از سفارش‌های پایان‌یافته)."""
     delivered = Order.status == "delivered"
     q = db.query(
@@ -63,6 +63,8 @@ def period_stats(db: Session, driver_ids: list[int], since: datetime | None = No
         func.sum(case((delivered, Order.commission_amount), else_=0)),
         func.sum(case((delivered, Order.driver_earning), else_=0)),
     ).filter(Order.driver_id.in_(driver_ids), Order.status.in_(("delivered", "failed")))
+    if viewer is not None:
+        q = order_access.restrict(q, viewer)
     if since is not None:
         q = q.filter(func.coalesce(Order.delivered_at, Order.updated_at) >= since)
     result = {}
@@ -79,9 +81,10 @@ def period_stats(db: Session, driver_ids: list[int], since: datetime | None = No
 EMPTY_STATS = {"deliveries": 0, "failed": 0, "success_rate": None, "weight_kg": 0, "fees": 0, "commission": 0, "earnings": 0}
 
 
-def _performance(db: Session, driver: User, ratings_limit: int = 10, hide_customer_comments: bool = False) -> dict:
+def _performance(db: Session, driver: User, viewer: User, ratings_limit: int = 10, hide_customer_comments: bool = False) -> dict:
     plan = commission_service.get_plan(db)
-    ratings = db.query(DriverRating).filter(DriverRating.driver_id == driver.id).order_by(DriverRating.id.desc()).limit(ratings_limit).all()
+    ratings_query = db.query(DriverRating).filter(DriverRating.driver_id == driver.id)
+    ratings = commission_service.visible_ratings(db, ratings_query, viewer).order_by(DriverRating.id.desc()).limit(ratings_limit).all()
     order_ids = [r.order_id for r in ratings if r.order_id]
     tracking = dict(db.query(Order.id, Order.tracking_code).filter(Order.id.in_(order_ids)).all()) if order_ids else {}
     recent = [_rating_dict(r, tracking) for r in ratings]
@@ -89,10 +92,10 @@ def _performance(db: Session, driver: User, ratings_limit: int = 10, hide_custom
         for r in recent:   # راننده متن نظر مشتری را می‌بیند ولی نه شماره سفارش (حفظ حریم مشتری)
             r["tracking_code"] = None if r["source"] == "customer" else r["tracking_code"]
     return {
-        "progress": commission_service.progress(db, driver, plan),
-        "all_time": period_stats(db, [driver.id]).get(driver.id, EMPTY_STATS),
-        "month": period_stats(db, [driver.id], month_start_utc()).get(driver.id, EMPTY_STATS),
-        "today": period_stats(db, [driver.id], today_start_utc()).get(driver.id, EMPTY_STATS),
+        "progress": commission_service.progress(db, driver, plan, viewer=viewer),
+        "all_time": period_stats(db, [driver.id], viewer=viewer).get(driver.id, EMPTY_STATS),
+        "month": period_stats(db, [driver.id], month_start_utc(), viewer=viewer).get(driver.id, EMPTY_STATS),
+        "today": period_stats(db, [driver.id], today_start_utc(), viewer=viewer).get(driver.id, EMPTY_STATS),
         "recent_ratings": recent,
     }
 
@@ -100,14 +103,14 @@ def _performance(db: Session, driver: User, ratings_limit: int = 10, hide_custom
 def my_performance(db: Session, user: User) -> dict:
     if user.role != "driver":
         raise ForbiddenError("این بخش مخصوص رانندگان است.")
-    return _performance(db, user, hide_customer_comments=True)
+    return _performance(db, user, user, hide_customer_comments=True)
 
 
 def overview(db: Session, user: User, driver_id: int) -> dict:
     """آمار و مشخصات عملیاتی راننده، همراه با پروندهٔ احراز هویت برای ادمین سازمان."""
     _require_staff(user)
     driver = _driver(db, driver_id)
-    data = _performance(db, driver, ratings_limit=30)
+    data = _performance(db, driver, user, ratings_limit=30)
     if user.role == "org_admin":
         profile = driver_service.application_dict(db, driver)
         profile["email"] = driver.email
@@ -125,7 +128,7 @@ def overview(db: Session, user: User, driver_id: int) -> dict:
     data["recent_orders"] = [{c: getattr(o, c) for c in (
         "id", "tracking_code", "status", "destination_city", "delivery_window_start", "delivered_at", "total_weight_kg",
         "delivery_fee", "commission_level", "day_trip_number", "commission_percent", "commission_amount", "driver_earning")}
-        for o in db.query(Order).filter(Order.driver_id == driver.id).order_by(Order.id.desc()).limit(15).all()]
+        for o in order_access.orders(db, user).filter(Order.driver_id == driver.id).order_by(Order.id.desc()).limit(15).all()]
     data["shifts"] = [{"weekday": s.weekday, "start_time": s.start_time.strftime("%H:%M"), "end_time": s.end_time.strftime("%H:%M")}
                       for s in db.query(DriverShift).filter(DriverShift.user_id == driver.id).order_by(DriverShift.weekday).all()]
     db.commit()
@@ -138,14 +141,14 @@ def leaderboard(db: Session, user: User, period: str = "month", sort: str = "del
     if not drivers:
         return []
     ids = [d.id for d in drivers]
-    stats = period_stats(db, ids, month_start_utc() if period == "month" else None)
+    stats = period_stats(db, ids, month_start_utc() if period == "month" else None, viewer=user)
     plan = commission_service.get_plan(db)
     rows = []
     for d in drivers:
         s = stats.get(d.id, EMPTY_STATS)
-        rating, by_source = commission_service.weighted_rating(db, d.id)
+        rating, by_source = commission_service.weighted_rating(db, d.id, viewer=user)
         level = plan["levels"][commission_service.level_for(
-            plan["levels"], commission_service.delivered_count(db, d.id), commission_service.tenure_days(d), rating)]
+            plan["levels"], commission_service.delivered_count(db, d.id, viewer=user), commission_service.tenure_days(d), rating)]
         rows.append({"driver_id": d.id, "driver_name": d.full_name or d.username, "driver_code": d.driver_code, "city": d.city,
                      "level_code": level["code"], "level_name": level["name"], **{k: s[k] for k in (
                          "deliveries", "failed", "success_rate", "earnings", "commission")},
@@ -174,9 +177,7 @@ def _order_driver(db: Session, order: Order) -> int:
 
 def order_ratings(db: Session, user: User, order_id: int) -> dict:
     _require_staff(user)
-    order = db.get(Order, order_id)
-    if order is None:
-        raise NotFoundError("سفارش یافت نشد.")
+    order = order_access.get(db, user, order_id)
     rows = {r.source: r for r in db.query(DriverRating).filter(DriverRating.order_id == order.id).all()}
     tracking = {order.id: order.tracking_code}
     return {
@@ -189,9 +190,7 @@ def order_ratings(db: Session, user: User, order_id: int) -> dict:
 def rate_order(db: Session, user: User, order_id: int, score: int, comment: str | None, tags: list[str] | None = None) -> dict:
     """امتیاز سازمان به راننده برای یک سفارش پایان‌یافته (ثبت دوباره = ویرایش)."""
     _require_staff(user)
-    order = db.get(Order, order_id)
-    if order is None:
-        raise NotFoundError("سفارش یافت نشد.")
+    order = order_access.get(db, user, order_id, for_update=True)
     if order.status not in ("delivered", "failed"):
         raise ConflictError("فقط سفارش تحویل‌شده یا ناموفق قابل امتیازدهی است.")
     driver_id = _order_driver(db, order)

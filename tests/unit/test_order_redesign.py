@@ -15,7 +15,7 @@ from app.models import (
 )
 from app.schemas.order import OrderAssignRequest, OrderStatusRequest
 from app.services import inventory_service, order_service, stock_ledger
-from app.services.exceptions import ConflictError, ForbiddenError
+from app.services.exceptions import ConflictError, NotFoundError
 from tests.factories import order_request
 
 
@@ -194,7 +194,7 @@ def test_role_rules_for_status_changes(world):
         _status(db, admin, order, "pending")
 
     other_order = order_service.create_order(db, admin, order_request(oil.id, warehouse_id=wh2.id, auto_assign=False))
-    with pytest.raises(ForbiddenError):     # سفارش انبار کرج، مدیر انبار تهران
+    with pytest.raises(NotFoundError):      # سفارش انبار کرج برای مدیر انبار تهران قابل مشاهده نیست
         _status(db, manager, other_order, "canceled")
 
 

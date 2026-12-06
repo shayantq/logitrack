@@ -12,7 +12,7 @@ from app.models import (
     InboundReceipt, Location, Order, Package, PickList, Product, StockBalance, StockDocument, Stocktake, TransferOrder, User,
     Warehouse,
 )
-from app.services import gs1_service, location_service
+from app.services import gs1_service, location_service, order_access
 from app.services.exceptions import ConflictError, NotFoundError
 
 
@@ -23,10 +23,9 @@ def _clean(raw: str) -> str:
     return value
 
 
-def _package(db: Session, match, warehouse_id: int | None) -> dict | None:
-    query = db.query(Package, Order.tracking_code).join(Order, Order.id == Package.order_id).filter(match)
-    if warehouse_id is not None:
-        query = query.filter(Order.warehouse_id == warehouse_id)
+def _package(db: Session, user: User, match) -> dict | None:
+    query = order_access.restrict(db.query(Package, Order.tracking_code).join(Order, Order.id == Package.order_id), user)
+    query = query.filter(match)
     hit = query.first()
     if hit is None:
         return None
@@ -48,7 +47,7 @@ def resolve(db: Session, user: User, raw: str) -> dict:
 
     sscc, explicit = gs1_service.parse_scan(value)
     if sscc:
-        hit = _package(db, Package.sscc == sscc, manager_wh)
+        hit = _package(db, user, Package.sscc == sscc)
         if hit is not None:
             return hit
         if explicit:
@@ -68,10 +67,10 @@ def resolve(db: Session, user: User, raw: str) -> dict:
         return {"kind": "location", "id": location.id, "code": location.code, "title": f"محل {location.code}",
                 "subtitle": warehouse.name if warehouse else None,
                 "path": f"/app/locations?warehouse={location.warehouse_id}&location={location.id}"}
-    package = _package(db, func.upper(Package.code) == upper, manager_wh)
+    package = _package(db, user, func.upper(Package.code) == upper)
     if package is not None:
         return package
-    order = db.query(Order).filter(func.upper(Order.tracking_code) == upper).first()
+    order = order_access.orders(db, user).filter(func.upper(Order.tracking_code) == upper).first()
     if order is not None:
         return {"kind": "order", "id": order.id, "code": order.tracking_code, "title": f"سفارش {order.tracking_code}",
                 "subtitle": order.destination_city, "path": f"/app/orders?q={order.tracking_code}"}
@@ -81,7 +80,10 @@ def resolve(db: Session, user: User, raw: str) -> dict:
         (TransferOrder, "transfer", "سفارش انتقال", "/app/transfers"),
         (StockDocument, "document", "سند انبار", "/app/documents"),
     ):
-        row = db.query(model).filter(func.upper(model.code) == upper).first()
+        query = db.query(model).filter(func.upper(model.code) == upper)
+        if manager_wh is not None and model in (PickList, StockDocument):
+            query = query.filter(model.warehouse_id == manager_wh)
+        row = query.first()
         if row is not None:
             return {"kind": kind, "id": row.id, "code": row.code, "title": f"{label} {row.code}", "subtitle": None,
                     "path": f"{path}?code={row.code}"}
@@ -94,4 +96,4 @@ def resolve(db: Session, user: User, raw: str) -> dict:
         product = db.get(Product, lot.product_id)
         return {"kind": "lot", "id": lot.product_id, "code": lot.lot_number, "title": f"بچ {lot.lot_number}",
                 "subtitle": product.name if product else None, "path": f"/app/stock-card?product={lot.product_id}"}
-    raise NotFoundError(f"کد «{value}» در کالاها، محل‌ها، بسته‌ها، سفارش‌ها و اسناد سازمان پیدا نشد.")
+    raise NotFoundError("کد اسکن‌شده در داده‌های قابل دسترسی شما پیدا نشد.")

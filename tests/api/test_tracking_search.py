@@ -15,6 +15,7 @@ from app.models import (
 from app.routers.tracking import track_limiter
 from app.services.dispatch_service import local_to_utc
 from app.services.tracking_service import phone_attempts
+from tests.factories import default_warehouse
 
 TODAY = (datetime.now(timezone.utc) + timedelta(hours=3, minutes=30)).date()
 
@@ -43,6 +44,7 @@ def env(api_env):
         db.add(org)
         db.commit()
         set_tenant(db, org.id)
+        warehouse = default_warehouse(db, org.id)
         admin = User(username=f"{slug}_admin", email=f"{slug}@x.io", role=RoleEnum.ORG_ADMIN, hashed_password="x")
         ali = User(username=f"{slug}_ali", email=f"{slug}ali@x.io", role=RoleEnum.DRIVER, hashed_password="x",
                    full_name="علی رضایی", driver_code=f"DRV-{slug}-1")
@@ -65,7 +67,8 @@ def env(api_env):
                       delivery_window_end=local_to_utc(datetime.combine(day, time(12))),
                       destination_province=province, destination_city=city, destination_address="خیابان آزادی، پلاک ۷",
                       recipient_name="مریم احمدی", recipient_mobile="09121112233", customer_id=customer.id,
-                      total_weight_kg=10, vehicle_id=vehicle.id if vehicle else None, driver_id=driver.id if driver else None)
+                      total_weight_kg=10, vehicle_id=vehicle.id if vehicle else None, driver_id=driver.id if driver else None,
+                      warehouse_id=warehouse.id)
             o.items.append(OrderItem(product_id=product.id, product_name=product.name, product_sku=product.sku, quantity=1))
             db.add(o)
             db.flush()

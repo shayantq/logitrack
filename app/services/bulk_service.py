@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models import ACTIVE_ORDER_STATUSES, Order, Ticket, User
 from app.schemas.order import OrderAssignRequest
-from app.services import dispatch_service, order_service, ticket_service
+from app.services import dispatch_service, order_access, order_service, ticket_service
 from app.services.exceptions import ConflictError, DomainError, ForbiddenError, NotFoundError
 
 MAX_ROWS = 200
@@ -81,7 +81,7 @@ def orders(db: Session, user: User, action: str, ids: list[int], params: dict, d
     loaded: dict[int, Order] = {}
 
     def label(order_id: int) -> str:
-        order = db.get(Order, order_id)
+        order = order_access.orders(db, user).filter(Order.id == order_id).first()
         if order is None:
             raise _Invalid("سفارش یافت نشد.")
         loaded[order_id] = order
@@ -90,8 +90,6 @@ def orders(db: Session, user: User, action: str, ids: list[int], params: dict, d
     def check(order_id: int) -> None:
         order = loaded[order_id]
         if action == "assign":
-            if role == "warehouse_manager" and order.warehouse_id != user.warehouse_id:
-                raise _Invalid("این سفارش از انبار شما ارسال نمی‌شود.", unauthorized=True)
             if order.status != "pending":
                 raise _Invalid("فقط سفارش «در انتظار تخصیص» خودرو می‌گیرد.")
             dispatch = order_service._order_dispatch(db, order)

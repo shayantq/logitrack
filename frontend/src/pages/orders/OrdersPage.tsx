@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileSpreadsheet, FileText, PackageSearch, Plus, Truck, X, Zap } from "lucide-react";
 import { ApiError, api, unwrap } from "@/api/client";
+import type { paths } from "@/api/schema";
 import { QueryFeedback } from "@/components/QueryFeedback";
 import { useMe } from "@/auth/AuthContext";
 import { OrderStatusBadge } from "@/components/StatusBadges";
@@ -26,6 +27,7 @@ const ORDER_SORTS = [
   { key: "status", label: "وضعیت" },
 ] as const;
 type OrderSort = (typeof ORDER_SORTS)[number]["key"];
+type OrderView = NonNullable<paths["/orders/page"]["get"]["parameters"]["query"]>["view"];
 const DESKTOP_QUERY = "(min-width: 48rem)";
 
 function isOrderSort(key?: string | null): key is OrderSort {
@@ -84,7 +86,7 @@ export default function OrdersPage() {
     queryKey: ["orders", "page", filters, sort, page, pageSize],
     queryFn: () => unwrap(api.GET("/orders/page", { params: { query: {
       ...filters, order_status: filters.order_status as OrderStatus | undefined,
-      priority: filters.priority === "true" ? true : undefined, view: filters.view as "late" | "today" | "needs_update" | undefined,
+      priority: filters.priority === "true" ? true : undefined, view: filters.view as OrderView,
       skip: (page - 1) * pageSize, limit: pageSize, sort: sort?.key, direction: sort?.dir,
     } } })),
     placeholderData: keepPreviousData,

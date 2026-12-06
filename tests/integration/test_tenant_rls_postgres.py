@@ -29,10 +29,10 @@ from app.models import (
     AuditLog, DomainEvent, EpcisReceipt, Inventory, Order, OrderItem, Organization, OutboundMessage, PasswordReset,
     Product, RoleEnum, User, Warehouse,
 )
-from app.models_productivity import SupportAccessGrant
+from app.models_productivity import DeliveryAttempt, SupportAccessGrant
 from app.schemas.organization import OrganizationRequestCreate
-from app.services import messaging, organization_request_service, session_service, user_service
-from app.services.exceptions import ConflictError
+from app.services import delivery_service, messaging, notification_service, order_service, organization_request_service, session_service, user_service
+from app.services.exceptions import ConflictError, NotFoundError
 from tests.integration.conftest import TEST_DATABASE_URL
 
 PASSWORD = "rls-sample-password"
@@ -128,6 +128,40 @@ def test_policies_cover_tenant_and_principal_tables(rls_db):
         """)))
     expected = {table.name for table in Base.metadata.tables.values() if "organization_id" in table.c}
     assert covered == expected | {"organizations", "auth_sessions", "password_resets"}
+
+
+def test_order_and_delivery_scope_with_postgres_runtime_role(rls_db):
+    sessions, a, b = rls_db
+    with sessions() as db:
+        set_tenant(db, a.id)
+        own = db.get(Order, a.order_id)
+        org_admin = db.query(User).filter(User.username == a.username).one()
+        another_warehouse = Warehouse(name="Scope Fixture Warehouse")
+        db.add(another_warehouse)
+        db.flush()
+        manager = User(username=f"{a.username}-manager", email=f"{a.username}-manager@example.com",
+                       role=RoleEnum.WAREHOUSE_MANAGER, hashed_password="fixture", warehouse_id=own.warehouse_id)
+        other = Order(tracking_code=f"LT-{secrets.token_hex(4).upper()}", warehouse_id=another_warehouse.id,
+                      destination_city="Tehran", size="m", status="pending", priority=False,
+                      delivery_window_start=own.delivery_window_start, delivery_window_end=own.delivery_window_end)
+        legacy = Order(tracking_code=f"LT-{secrets.token_hex(4).upper()}", destination_city="Tehran",
+                       size="m", status="pending", priority=False, delivery_window_start=own.delivery_window_start,
+                       delivery_window_end=own.delivery_window_end)
+        db.add_all([manager, other, legacy])
+        db.flush()
+        for order in (own, other, legacy):
+            db.add(DeliveryAttempt(order_id=order.id, attempt_no=1, outcome="failed"))
+            notification_service.order_event(db, order, "failed", None, None)
+        db.flush()
+        assert [o.id for o in order_service.list_orders(db, manager)] == [own.id]
+        assert delivery_service.attempts(db, manager, own.id)[0]["outcome"] == "failed"
+        for order_id in (other.id, legacy.id, b.order_id):
+            with pytest.raises(NotFoundError):
+                delivery_service.attempts(db, manager, order_id)
+        assert delivery_service.attempts(db, org_admin, legacy.id)[0]["outcome"] == "failed"
+        assert notification_service.list_for(db, manager)["unread_count"] == 1
+        assert notification_service.list_for(db, org_admin)["unread_count"] == 3
+        db.rollback()
 
 
 def test_epcis_receipt_policy_scopes_reads_and_requires_an_epcis_event(rls_db):

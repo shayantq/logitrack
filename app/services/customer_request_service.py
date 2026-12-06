@@ -6,14 +6,14 @@
 """
 from datetime import datetime, timezone
 
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.core.iran import latin_digits
 from app.core.tenancy import set_tenant
 from app.models import Customer, Order, User
 from app.models_productivity import CustomerRequest
 from app.schemas.operations import ReceiptCreate
-from app.services import notification_service, order_service, platform_service, receiving_service
+from app.services import notification_service, order_access, order_service, platform_service, receiving_service
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 STAFF = ("org_admin", "warehouse_manager")
@@ -104,16 +104,16 @@ def decide(db: Session, user: User, request_id: int, data) -> dict:
     if user.role not in STAFF:
         raise ForbiddenError()
     try:
-        row = db.query(CustomerRequest).filter(CustomerRequest.id == request_id).with_for_update().first()
+        row = db.query(CustomerRequest).filter(
+            CustomerRequest.id == request_id, CustomerRequest.order_id.in_(order_access.ids(db, user)),
+        ).with_for_update().first()
         if row is None:
             raise NotFoundError("این درخواست یافت نشد.")
         if row.status != "pending":
             raise ConflictError("این درخواست قبلاً بررسی شده است.")
         if not data.approve and not (data.note or "").strip():
             raise ConflictError("برای رد درخواست دلیل را بنویسید؛ مشتری آن را می‌بیند.")
-        order = db.query(Order).options(selectinload(Order.items)).filter(Order.id == row.order_id).with_for_update().first()
-        if user.role == "warehouse_manager" and order.warehouse_id != user.warehouse_id:
-            raise ForbiddenError("این سفارش از انبار شما ارسال نمی‌شود.")
+        order = order_access.get(db, user, row.order_id, for_update=True)
         if data.approve:
             _check_kind(order, row.kind)
             if row.kind == "address_change":

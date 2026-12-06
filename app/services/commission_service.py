@@ -12,11 +12,12 @@
 import secrets
 from datetime import datetime, time, timedelta, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.iran import fa_digits
 from app.models import CommissionPlan, DriverRating, Order, User, Vehicle
+from app.services import order_access
 from app.services.dispatch_service import local_to_utc, to_local
 
 DEFAULT_LEVELS = [
@@ -108,9 +109,16 @@ def compute(plan: dict, fee: float, deliveries_before: int, days: int, rating: f
 # ---------------------------------------------------------------------------
 # آمار لازم برای محاسبه
 # ---------------------------------------------------------------------------
-def weighted_rating(db: Session, driver_id: int) -> tuple[float | None, dict]:
-    rows = db.query(DriverRating.source, func.avg(DriverRating.score), func.count(DriverRating.id)) \
-        .filter(DriverRating.driver_id == driver_id).group_by(DriverRating.source).all()
+def visible_ratings(db: Session, query, viewer: User):
+    return query.filter(or_(DriverRating.order_id.is_(None), DriverRating.order_id.in_(order_access.ids(db, viewer))))
+
+
+def weighted_rating(db: Session, driver_id: int, *, viewer: User | None = None) -> tuple[float | None, dict]:
+    query = db.query(DriverRating.source, func.avg(DriverRating.score), func.count(DriverRating.id)) \
+        .filter(DriverRating.driver_id == driver_id)
+    if viewer is not None:
+        query = visible_ratings(db, query, viewer)
+    rows = query.group_by(DriverRating.source).all()
     by_source = {source: {"average": round(float(avg), 2), "count": count} for source, avg, count in rows}
     weights = {s: RATING_WEIGHTS[s] for s in by_source if s in RATING_WEIGHTS}
     if not weights:
@@ -120,8 +128,10 @@ def weighted_rating(db: Session, driver_id: int) -> tuple[float | None, dict]:
     return round(overall, 2), by_source
 
 
-def delivered_count(db: Session, driver_id: int, exclude_order_id: int | None = None) -> int:
+def delivered_count(db: Session, driver_id: int, exclude_order_id: int | None = None, *, viewer: User | None = None) -> int:
     q = db.query(func.count(Order.id)).filter(Order.driver_id == driver_id, Order.status == "delivered")
+    if viewer is not None:
+        q = order_access.restrict(q, viewer)
     if exclude_order_id:
         q = q.filter(Order.id != exclude_order_id)
     return q.scalar() or 0
@@ -138,10 +148,12 @@ def local_day_bounds(moment: datetime) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
-def trips_on_day(db: Session, driver_id: int, moment: datetime, exclude_order_id: int | None = None) -> int:
+def trips_on_day(db: Session, driver_id: int, moment: datetime, exclude_order_id: int | None = None, *, viewer: User | None = None) -> int:
     start, end = local_day_bounds(moment)
     q = db.query(func.count(Order.id)).filter(Order.driver_id == driver_id, Order.status == "delivered",
                                               Order.delivered_at >= start, Order.delivered_at < end)
+    if viewer is not None:
+        q = order_access.restrict(q, viewer)
     if exclude_order_id:
         q = q.filter(Order.id != exclude_order_id)
     return q.scalar() or 0
@@ -178,12 +190,12 @@ def settle_delivery(db: Session, order: Order, now: datetime | None = None) -> N
     order.driver_earning = result["earning"]
 
 
-def progress(db: Session, driver: User, plan: dict | None = None) -> dict:
+def progress(db: Session, driver: User, plan: dict | None = None, *, viewer: User | None = None) -> dict:
     """سطح فعلی، سطح بعدی و آنچه برای رسیدن به آن کم است."""
     plan = plan or get_plan(db)
-    deliveries = delivered_count(db, driver.id)
+    deliveries = delivered_count(db, driver.id, viewer=viewer)
     days = tenure_days(driver)
-    rating, by_source = weighted_rating(db, driver.id)
+    rating, by_source = weighted_rating(db, driver.id, viewer=viewer)
     index = level_for(plan["levels"], deliveries, days, rating)
     nxt = plan["levels"][index + 1] if index + 1 < len(plan["levels"]) else None
     needs = []
@@ -194,7 +206,7 @@ def progress(db: Session, driver: User, plan: dict | None = None) -> dict:
             needs.append(f"{nxt['min_days'] - days} روز همکاری دیگر")
         if nxt.get("min_rating") is not None and (rating is None or rating < nxt["min_rating"]):
             needs.append(f"میانگین امتیاز دست‌کم {nxt['min_rating']}")
-    trips_today = trips_on_day(db, driver.id, _now())
+    trips_today = trips_on_day(db, driver.id, _now(), viewer=viewer)
     next_trip = trips_today + 1
     current_multiplier = tier_multiplier(plan["tiers"], next_trip)
     upcoming = [t for t in sorted(plan["tiers"], key=lambda t: t["from_trip"]) if t["from_trip"] > next_trip]

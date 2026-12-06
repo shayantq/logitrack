@@ -954,7 +954,7 @@ export interface paths {
         };
         /**
          * 🔍 جزئیات کامل سفارش + تاریخچه وضعیت
-         * @description **سطح دسترسی:** ادمین و مدیر انبار همه سفارش‌ها؛ راننده فقط سفارش‌های خودروی خودش.
+         * @description **سطح دسترسی:** ادمین سازمان، مدیر انبار مبدأ یا رانندهٔ خودروی سفارش در محدوده مجاز.
          */
         get: operations["get_order_by_id_orders__order_id__get"];
         put?: never;
@@ -16466,7 +16466,7 @@ export interface operations {
                 priority?: boolean | null;
                 sort?: ("tracking_code" | "destination_city" | "delivery_window_start" | "status") | null;
                 direction?: "asc" | "desc";
-                view?: ("late" | "today" | "needs_update" | "awaiting_resolution" | "at_risk" | "driver_returns" | "customer_requests") | null;
+                view?: ("late" | "today" | "needs_update" | "awaiting_resolution" | "at_risk" | "driver_returns" | "customer_requests" | "unassigned_warehouse") | null;
             };
             header?: never;
             path?: never;
@@ -16552,7 +16552,7 @@ export interface operations {
                 priority?: boolean | null;
                 sort?: ("tracking_code" | "destination_city" | "delivery_window_start" | "status") | null;
                 direction?: "asc" | "desc";
-                view?: ("late" | "today" | "needs_update" | "awaiting_resolution" | "at_risk" | "driver_returns" | "customer_requests") | null;
+                view?: ("late" | "today" | "needs_update" | "awaiting_resolution" | "at_risk" | "driver_returns" | "customer_requests" | "unassigned_warehouse") | null;
             };
             header?: never;
             path?: never;

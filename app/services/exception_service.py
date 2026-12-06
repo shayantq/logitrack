@@ -14,6 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -27,7 +28,7 @@ from app.models_fulfillment import Backorder, PickLine, TransferOrder, TransferO
 from app.models_operations import InboundReceipt, InboundReceiptLine, PutawayTask
 from app.models_productivity import ACTIVE_EXCEPTION_STATUSES, CustomerRequest, DriverReturn, OperationException, OperationExceptionEvent
 from app.models_wms import StockReservation
-from app.services import assignee_service, control_settings, dispatch_service, eta_service, notification_service, stock_ledger
+from app.services import assignee_service, control_settings, dispatch_service, eta_service, notification_service, order_access, stock_ledger
 from app.services.exceptions import ConflictError, ForbiddenError, NotFoundError
 
 STAFF = ("org_admin", "warehouse_manager")
@@ -391,11 +392,16 @@ def _ensure_staff(user: User) -> None:
         raise ForbiddenError("فقط کارکنان سازمان به مرکز استثنا دسترسی دارند.")
 
 
-def _scoped(query, user: User):
+def _scoped(db: Session, user: User):
     """مدیر انبار فقط استثناهای انبار خودش را می‌بیند؛ موردهای بدون انبار (پشتیبانی) برای ادمین است."""
+    query = db.query(OperationException).filter(OperationException.organization_id == user.organization_id)
+    if user.role != "org_admin":
+        query = query.filter(or_(OperationException.entity_type != "order", OperationException.entity_id.in_(order_access.ids(db, user))))
     if user.role == "fleet_manager":
         return query.filter(OperationException.team == "fleet")
-    return query.filter(OperationException.warehouse_id == user.warehouse_id) if user.role == "warehouse_manager" else query
+    if user.role == "warehouse_manager":
+        return query.filter(OperationException.warehouse_id.is_not(None), OperationException.warehouse_id == user.warehouse_id)
+    return query
 
 
 def _serialize(db: Session, item: OperationException, names: dict[int, str], suggest) -> dict:
@@ -422,7 +428,7 @@ def _people(db: Session, ids) -> dict[int, str]:
 def list_exceptions(db: Session, user: User, *, status: str = "active", team: str | None = None, severity: str | None = None,
                     urgent: bool = False, owner_id: int | None = None, kind: str | None = None, sort: str = "severity") -> list[dict]:
     _ensure_staff(user)
-    query = _scoped(db.query(OperationException), user)
+    query = _scoped(db, user)
     if status == "active":
         query = query.filter(OperationException.status.in_(ACTIVE_EXCEPTION_STATUSES))
     elif status != "all":
@@ -450,7 +456,7 @@ def list_exceptions(db: Session, user: User, *, status: str = "active", team: st
 
 def _get(db: Session, user: User, exception_id: int) -> OperationException:
     _ensure_staff(user)
-    item = _scoped(db.query(OperationException), user).filter(OperationException.id == exception_id).first()
+    item = _scoped(db, user).filter(OperationException.id == exception_id).first()
     if item is None:
         raise NotFoundError("این استثنا یافت نشد.")
     return item

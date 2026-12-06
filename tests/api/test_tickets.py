@@ -11,6 +11,7 @@ from app.core.security import create_access_token
 from app.core.tenancy import set_tenant
 from app.models import Customer, Order, OrderItem, OrderStatusHistory, Organization, Product, RoleEnum, User, Vehicle
 from app.routers.tickets import public_create_limiter, public_message_limiter
+from tests.factories import default_warehouse
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
@@ -43,8 +44,10 @@ def env(api_env):
         db.add(org)
         db.commit()
         set_tenant(db, org.id)
+        warehouse = default_warehouse(db, org.id)
         admin = User(username=f"{slug}_admin", email=f"{slug}@x.io", role=RoleEnum.ORG_ADMIN, hashed_password="x", full_name="ادمین")
-        manager = User(username=f"{slug}_mgr", email=f"{slug}m@x.io", role=RoleEnum.WAREHOUSE_MANAGER, hashed_password="x")
+        manager = User(username=f"{slug}_mgr", email=f"{slug}m@x.io", role=RoleEnum.WAREHOUSE_MANAGER, hashed_password="x",
+                       warehouse_id=warehouse.id)
         ali = User(username=f"{slug}_ali", email=f"{slug}a@x.io", role=RoleEnum.DRIVER, hashed_password="x", full_name="علی رضایی", driver_code=f"D-{slug}-1")
         sara = User(username=f"{slug}_sara", email=f"{slug}s@x.io", role=RoleEnum.DRIVER, hashed_password="x", driver_code=f"D-{slug}-2")
         db.add_all([admin, manager, ali, sara])
@@ -58,7 +61,8 @@ def env(api_env):
         order = Order(tracking_code=f"LT-{slug[:2].upper()}000001", status="in_transit", size="m", priority=False,
                       delivery_window_start=now, delivery_window_end=now + timedelta(hours=4), destination_province="تهران",
                       destination_city="تهران", destination_address="خیابان آزادی", recipient_name="مریم احمدی",
-                      recipient_mobile="09121112233", customer_id=customer.id, vehicle_id=vehicle.id, driver_id=ali.id, total_weight_kg=1)
+                      recipient_mobile="09121112233", customer_id=customer.id, vehicle_id=vehicle.id, driver_id=ali.id, total_weight_kg=1,
+                      warehouse_id=warehouse.id)
         order.items.append(OrderItem(product_id=product.id, product_name="برنج", product_sku=product.sku, quantity=1))
         db.add(order)
         db.flush()

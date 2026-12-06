@@ -25,7 +25,7 @@ from app.schemas.product import (
 )
 from app.services import approval_service
 from app.services import (
-    allocation_service, audit_service, catalog_service, location_service, permission_service, quality_service, receiving_service,
+    allocation_service, audit_service, catalog_service, location_service, order_access, permission_service, quality_service, receiving_service,
     stock_document_service, stock_ledger, warehouse_service,
 )
 from app.services.stock_ledger import StockKey
@@ -535,6 +535,8 @@ def list_reservations(db: Session, user: User, status: str | None = "active", pr
     if _role(user) == 'warehouse_manager':
         warehouse_id = _manager_warehouse(user)
     query = db.query(StockReservation).options(joinedload(StockReservation.product))
+    if user.role != "org_admin":
+        query = query.filter((StockReservation.reference_type != "order") | StockReservation.reference_id.in_(order_access.ids(db, user)))
     if status:
         query = query.filter(StockReservation.status == status)
     if product_id is not None:

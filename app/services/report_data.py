@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.iran import fa_digits, gregorian_to_jalali, jalali_to_gregorian
 from app.core.wms import AVAILABLE, STOCK_STATUS_LABELS
 from app.models import Inventory, Order, Organization, StockMovement, User, Warehouse
-from app.services import catalog_service, dispatch_service
+from app.services import catalog_service, dispatch_service, order_access
 from app.services.exceptions import ConflictError, ForbiddenError
 from app.services.order_service import STATUS_LABELS
 from app.services.report_builder import Col, Report, Section, jalali
@@ -33,6 +33,10 @@ MONTHS = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرد�
 
 def _role(user: User) -> str:
     return getattr(user.role, "value", user.role)
+
+
+def result_scope(user: User) -> dict:
+    return {"user_id": user.id, "role": _role(user), "warehouse_id": user.warehouse_id}
 
 
 # مجوز ریز لازم برای گزارش‌های فصل‌های ۱۷، ۲۶ و ۲۸ (app/core/permissions.py)
@@ -125,10 +129,12 @@ def inventory(db: Session, user: User, warehouse_id: int | None = None, **_) -> 
 
 
 def orders(db: Session, user: User, date_from: date | None = None, date_to: date | None = None, status: str | None = None,
-           ids: list[int] | None = None, **_) -> Report:
+           ids: list[int] | None = None, warehouse_id: int | None = None, **_) -> Report:
     start, end = _range(date_from, date_to)
     lo, hi = _utc_bounds(start, end)
-    query = db.query(Order).options(joinedload(Order.vehicle), joinedload(Order.customer), selectinload(Order.items))
+    query = order_access.orders(db, user).options(joinedload(Order.vehicle), joinedload(Order.customer), selectinload(Order.items))
+    if warehouse_id is not None:
+        query = query.filter(Order.warehouse_id == warehouse_id)
     # سفارش‌های انتخاب‌شده در فهرست (عملیات گروهی) مستقل از بازه تاریخ
     query = query.filter(Order.id.in_(ids)) if ids else query.filter(Order.delivery_window_start >= lo, Order.delivery_window_start < hi)
     if status:

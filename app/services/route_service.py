@@ -20,7 +20,7 @@ from app.core.iran import fa_digits
 from app.models import (
     ACTIVE_ORDER_STATUSES, Order, OrderCheckpoint, OrderStatusHistory, User, Vehicle, Warehouse,
 )
-from app.services import commission_service, dispatch_service, order_service
+from app.services import commission_service, dispatch_service, order_access, order_service
 from app.services.exceptions import ConflictError, ForbiddenError
 
 BEFORE_DEPARTURE = ("pending", "assigned", "picking_up", "picked_up")
@@ -230,7 +230,7 @@ def undo_checkpoint(db: Session, user: User, order_id: int) -> dict:
 # نقشه ارسال‌ها
 # ---------------------------------------------------------------------------
 def map_orders(db: Session, user: User, scope: str = "active") -> dict:
-    query = db.query(Order).options(joinedload(Order.vehicle))
+    query = order_access.orders(db, user).options(joinedload(Order.vehicle))
     if user.role == "driver":
         vehicle_ids = [v.id for v in db.query(Vehicle).filter(Vehicle.driver_id == user.id).all()]
         query = query.filter(Order.vehicle_id.in_(vehicle_ids or [-1]))
