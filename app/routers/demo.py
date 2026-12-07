@@ -19,7 +19,7 @@ def start_session(data: DemoSessionIn, request: Request, response: Response):
     if not demo.token_matches(data.token):
         raise HTTPException(status_code=404, detail="Not Found")
     cookie, deadline = demo.new_browser_session()
-    payload = demo.access_payload(deadline)
+    payload = demo.access_payload(deadline, cookie)
     session_service.set_refresh_cookie(request, response, cookie)
     response.headers["Cache-Control"] = "no-store"
     return {**payload, "reset_minutes": demo.RESET_MINUTES}

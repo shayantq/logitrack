@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { CheckCircle2, XCircle } from "lucide-react";
+import { tokenStore } from "@/auth/session";
 
 type Toast = { id: number; message: string; error: boolean };
 type ToastApi = { success: (message: string) => void; error: (message: string) => void };
@@ -9,14 +10,18 @@ let nextId = 1;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const revision = useSyncExternalStore(tokenStore.subscribe, tokenStore.revision);
+  useLayoutEffect(() => tokenStore.onBoundary(() => setToasts([])), []);
 
-  const push = useCallback((message: string, error: boolean) => {
-    const id = nextId++;
-    setToasts(list => [...list, { id, message, error }]);
-    setTimeout(() => setToasts(list => list.filter(t => t.id !== id)), error ? 6000 : 3500);
-  }, []);
-
-  const api = useMemo<ToastApi>(() => ({ success: m => push(m, false), error: m => push(m, true) }), [push]);
+  const api = useMemo<ToastApi>(() => {
+    const push = (message: string, error: boolean) => {
+      if (tokenStore.revision() !== revision) return;
+      const id = nextId++;
+      setToasts(list => [...list, { id, message, error }]);
+      setTimeout(() => setToasts(list => list.filter(t => t.id !== id)), error ? 6000 : 3500);
+    };
+    return { success: m => push(m, false), error: m => push(m, true) };
+  }, [revision]);
 
   return (
     <ToastContext.Provider value={api}>

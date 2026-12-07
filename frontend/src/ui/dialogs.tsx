@@ -3,10 +3,11 @@
  *   if (await confirmDialog({ title: "حذف شود؟", danger: true })) ...
  *   const reason = await promptDialog({ title: "دلیل رد", minLength: 3 });   // null = انصراف
  */
-import { createContext, useCallback, useContext, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AlertTriangle, HelpCircle } from "lucide-react";
 import { Modal } from "./overlays";
 import { Button, Field, Input, Textarea, cn } from "./primitives";
+import { tokenStore } from "@/auth/session";
 
 type ConfirmOptions = { title: string; text?: ReactNode; confirmLabel?: string; cancelLabel?: string; danger?: boolean };
 type PromptOptions = {
@@ -27,25 +28,33 @@ export const promptDialog = (o: PromptOptions) => globalApi ? globalApi.prompt(o
 export function DialogsProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [text, setText] = useState("");
-  const settled = useRef(false);
+  const current = useRef<Pending | null>(null);
+
+  const close = useCallback((result: boolean | string | null) => {
+    const dialog = current.current;
+    if (!dialog) return;
+    current.current = null;
+    if (dialog.kind === "confirm") dialog.resolve(result === true);
+    else dialog.resolve(typeof result === "string" ? result : null);
+    setText("");
+    setPending(null);
+  }, []);
+
+  useLayoutEffect(() => tokenStore.onBoundary(() => close(null)), [close]);
 
   const confirm = useCallback((options: ConfirmOptions) => new Promise<boolean>(resolve => {
-    settled.current = false;
-    setPending({ kind: "confirm", options, resolve });
-  }), []);
+    close(null);
+    const dialog = { kind: "confirm", options, resolve } as const;
+    current.current = dialog;
+    setPending(dialog);
+  }), [close]);
   const prompt = useCallback((options: PromptOptions) => new Promise<string | null>(resolve => {
-    settled.current = false;
+    close(null);
+    const dialog = { kind: "prompt", options, resolve } as const;
+    current.current = dialog;
     setText(options.initial ?? "");
-    setPending({ kind: "prompt", options, resolve });
-  }), []);
-
-  const close = (result: boolean | string | null) => {
-    if (!pending || settled.current) return;
-    settled.current = true;
-    if (pending.kind === "confirm") pending.resolve(result === true);
-    else pending.resolve(typeof result === "string" ? result : null);
-    setPending(null);
-  };
+    setPending(dialog);
+  }), [close]);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (pending?.kind === "prompt") close(text.trim());

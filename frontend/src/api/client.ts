@@ -20,15 +20,37 @@ export function handleUnauthorizedAuthorization(authorization: string | null) {
   if (token && authorization === `Bearer ${token}`) onUnauthorized();
 }
 
+function privateSignal(caller?: AbortSignal | null) {
+  const session = tokenStore.signal();
+  if (!caller) return session;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([caller, session]);
+  const merged = new AbortController();
+  const abort = () => merged.abort();
+  for (const signal of [session, caller]) {
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true, signal: merged.signal });
+  }
+  return merged.signal;
+}
+
+function assertRevision(expected: number) {
+  if (expected !== tokenStore.revision()) throw new DOMException("Session changed", "AbortError");
+}
+
 const authMiddleware: Middleware = {
   async onRequest({ request }) {
+    const revision = tokenStore.revision();
     if (!request.headers.has("Authorization")) {
       const token = await accessTokenForRequest();
+      assertRevision(revision);
       if (token) request.headers.set("Authorization", `Bearer ${token}`);
     }
-    return request;
+    if (!request.headers.has("Authorization")) return request;
+    if (!tokenStore.active(revision)) throw new DOMException("Session changed", "AbortError");
+    return new Request(request, { cache: "no-store", signal: privateSignal(request.signal) });
   },
   onResponse({ request, response }) {
+    if (request.signal.aborted) throw new DOMException("Request canceled", "AbortError");
     if (response.status === 401) handleUnauthorizedAuthorization(request.headers.get("Authorization"));
     return response;
   },
@@ -39,12 +61,20 @@ api.use(authMiddleware);
 
 /** درخواست خام با توکن (برای فایل، FormData و endpointهایی که پاسخ تایپ‌شده ندارند). */
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const revision = tokenStore.revision();
   const headers = new Headers(init.headers);
   if (!headers.has("Authorization")) {
     const token = await accessTokenForRequest();
+    assertRevision(revision);
     if (token) headers.set("Authorization", `Bearer ${token}`);
   }
-  const response = await fetch(input, { ...init, headers });
+  const authenticated = headers.has("Authorization");
+  if (authenticated && !tokenStore.active(revision)) throw new DOMException("Session changed", "AbortError");
+  const response = await fetch(input, {
+    ...init, headers,
+    ...(authenticated && { cache: "no-store", signal: privateSignal(init.signal) }),
+  });
+  if (authenticated) assertRevision(revision);
   if (response.status === 401) handleUnauthorizedAuthorization(headers.get("Authorization"));
   return response;
 }

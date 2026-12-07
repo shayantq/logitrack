@@ -1,14 +1,14 @@
 // Keep a cache per registered scope so updating one work page leaves other registrations usable.
 const scope = new URL(self.registration.scope).pathname.replace(/\/$/, "");
 const cachePrefix = `pasineh-${scope.split("/").pop()}-offline-`;
-const cacheName = `${cachePrefix}v2`;
+const cacheName = `${cachePrefix}v3`;
 const fallbackPage = "/driver-offline.html";
 const fallbackScript = "/driver-offline.js";
 
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const cache = await caches.open(cacheName);
-    await cache.addAll([fallbackPage, fallbackScript].map(url => new Request(url, { cache: "reload" })));
+    await cache.addAll([fallbackPage, fallbackScript].map(url => new Request(url, { cache: "reload", credentials: "omit" })));
     await self.skipWaiting();
   })());
 });
@@ -27,10 +27,12 @@ self.addEventListener("fetch", event => {
   if (url.origin !== self.location.origin || request.method !== "GET") return;
   if (request.mode === "navigate" && url.pathname.replace(/\/$/, "") === scope) {
     event.respondWith((async () => {
-      try {
-        const response = await fetch(request);
-        if (response.status < 500) return response;
-      } catch { /* use the offline page */ }
+      if (self.navigator.onLine !== false) {
+        try {
+          const response = await fetch(request, { cache: "no-store" });
+          if (response.status < 500) return response;
+        } catch { /* use the offline page */ }
+      }
       return (await caches.match(fallbackPage, { cacheName })) ?? Response.error();
     })());
   } else if (url.pathname === fallbackScript) {

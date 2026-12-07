@@ -57,6 +57,31 @@ def test_demo_reloads_from_its_scoped_cookie(demo_env, monkeypatch):
     assert demo_env.post("/auth/refresh", headers=headers).status_code == 401
 
 
+def test_offline_picking_key_requires_the_same_demo_browser_session(demo_env, monkeypatch):
+    demo_env.app.dependency_overrides.pop(get_db)
+    same_site = {"X-Requested-With": "pasineh"}
+
+    def open_demo():
+        return demo_env.post("/demo/session", json={"token": TOKEN}).json()["access_token"]
+
+    def queue_key(token):
+        return demo_env.post("/auth/offline-queue-key", headers={**same_site, "Authorization": f"Bearer {token}"},
+                             json={"queue": "picking"})
+
+    first = open_demo()
+    initial = queue_key(first)
+    assert initial.status_code == 200 and initial.headers["Cache-Control"] == "no-store"
+    refreshed = demo_env.post("/auth/refresh", headers=same_site).json()["access_token"]
+    assert queue_key(refreshed).json() == initial.json()
+
+    second = open_demo()
+    new_grant = queue_key(second)
+    assert new_grant.status_code == 200 and new_grant.json()["partition"] != initial.json()["partition"]
+    assert queue_key(first).status_code == 401
+    monkeypatch.delenv("DEMO_ACCESS_TOKEN")
+    assert demo_env.get("/users/me", headers={"Authorization": f"Bearer {second}"}).status_code == 401
+
+
 def _request(token: str, method: str, path: str) -> Request:
     return Request({"type": "http", "method": method, "path": path, "query_string": b"",
                     "headers": [(b"authorization", f"Bearer {token}".encode())]})

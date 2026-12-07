@@ -8,9 +8,11 @@
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import os
 import re
+import secrets
 import time
 from functools import lru_cache
 
@@ -42,6 +44,7 @@ _ALLOWED_WRITES = [re.compile(p) for p in (
     r"POST /tickets/?", r"PATCH /tickets/\d+", r"POST /tickets/\d+/(messages|resolve|close|escalate)",
     r"PUT /notifications/(\d+/read|read-all)", r"DELETE /notifications(/\d+)?",
     r"PUT /users/me/tours/[a-z0-9_-]+", r"DELETE /users/me/tours",
+    r"POST /auth/offline-queue-key",
 )]
 # خواندن‌های بسته: خروجی و دانلود، مالی و ارزش، تنظیمات، کاربران، دفتر و اسناد کامل
 _BLOCKED_READS = re.compile(
@@ -74,7 +77,8 @@ def _link_fingerprint() -> str:
 
 def new_browser_session() -> tuple[str, int]:
     deadline = int(time.time()) + SESSION_HOURS * 3600
-    token = jwt.encode({"demo_session": _link_fingerprint(), "exp": deadline}, SECRET_KEY, algorithm=ALGORITHM)
+    token = jwt.encode({"demo_session": _link_fingerprint(), "exp": deadline, "nonce": secrets.token_hex(16)},
+                       SECRET_KEY, algorithm=ALGORITHM)
     return COOKIE_PREFIX + token, deadline
 
 
@@ -96,7 +100,11 @@ def browser_session_deadline(cookie: str) -> int | None:
     return None
 
 
-def access_payload(deadline: int) -> dict:
+def browser_session_id(cookie: str) -> str:
+    return hashlib.sha256(cookie.encode()).hexdigest()
+
+
+def access_payload(deadline: int, cookie: str) -> dict:
     from app.core.tenancy import lookup_scope
     from app.models import User
 
@@ -108,7 +116,8 @@ def access_payload(deadline: int) -> dict:
         now = int(time.time())
         expiry = min(deadline, now + ACCESS_TOKEN_EXPIRE_MINUTES * 60)
         token = jwt.encode({"sub": user.username, "id": user.id, "tv": user.token_version or 0, "demo": True,
-                            "exp": expiry}, SECRET_KEY, algorithm=ALGORITHM)
+                            "exp": expiry, "org": user.organization_id, "demo_sid": browser_session_id(cookie)},
+                           SECRET_KEY, algorithm=ALGORITHM)
     return {"access_token": token, "token_type": "bearer", "expires_in": max(0, expiry - now)}
 
 

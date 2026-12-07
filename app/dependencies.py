@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.security import SECRET_KEY, ALGORITHM
 from app.core.tenancy import lookup_scope, set_principal, set_system_scope
 from app.services.event_bus import set_actor
-from app.core import request_context, role_access
+from app.core import demo, request_context, role_access
 from app.database import get_db
 from app.models import User, RoleEnum, PLATFORM_ROLES
 
@@ -48,9 +48,13 @@ def get_current_user(
     except JWTError:
         raise credentials_exception
 
+    if (payload.get("demo") is True) != demo.is_demo_session(db):
+        raise credentials_exception
     with lookup_scope(db, "username", username):
         user = db.query(User).filter(User.username == username).first()
     if user is None:
+        raise credentials_exception
+    if "org" in payload and payload["org"] != user.organization_id:
         raise credentials_exception
     # رمز بازنشانی/عوض شده یا حساب غیرفعال شده ← توکن‌های قبلی دیگر معتبر نیستند
     if int(payload.get("tv", 0) or 0) != (user.token_version or 0):
@@ -58,6 +62,15 @@ def get_current_user(
     if user.is_active is False:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="حساب کاربری شما غیرفعال شده است؛ با ادمین سازمان تماس بگیرید.",
                             headers={"WWW-Authenticate": "Bearer"})
+
+    owner = f"{user.organization_id}:{user.id}"
+    if demo.is_demo_session(db):
+        owner = f"demo:{payload.get('demo_sid', '')}:{owner}"
+        request.state.demo_session_id = payload.get("demo_sid")
+    request.state.offline_owner = owner
+    replay_owner = request.headers.get("x-pasineh-offline-owner")
+    if replay_owner is not None and replay_owner != owner:
+        raise credentials_exception
 
     set_principal(db, user.id, user.organization_id)
     family = payload.get("sid")

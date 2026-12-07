@@ -75,6 +75,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/offline-queue-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Offline Queue Key */
+        post: operations["offline_queue_key_auth_offline_queue_key_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/mfa": {
         parameters: {
             query?: never;
@@ -9306,6 +9323,23 @@ export interface components {
             /** Warehouse Id */
             warehouse_id?: number | null;
         };
+        /** OfflineQueueKeyIn */
+        OfflineQueueKeyIn: {
+            /**
+             * Queue
+             * @enum {string}
+             */
+            queue: "delivery" | "picking";
+            /** Legacy Public Key */
+            legacy_public_key?: string | null;
+        };
+        /** OfflineQueueKeyOut */
+        OfflineQueueKeyOut: {
+            /** Key */
+            key: string;
+            /** Partition */
+            partition: string;
+        };
         /** OperationsMonitoring */
         OperationsMonitoring: {
             /**
@@ -14923,6 +14957,41 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    offline_queue_key_auth_offline_queue_key_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                pasineh_refresh?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OfflineQueueKeyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfflineQueueKeyOut"];
+                };
             };
             /** @description Validation Error */
             422: {

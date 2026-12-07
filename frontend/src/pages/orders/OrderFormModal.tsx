@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { Clock3, Plus, Sparkles, Trash2 } from "lucide-react";
 import { api, isServerError, newIdempotencyKey, unwrap, type Schemas } from "@/api/client";
 import { useMe } from "@/auth/AuthContext";
+import { tokenStore } from "@/auth/session";
 import { CitySelect } from "@/components/CitySelect";
 import { SuggestionList } from "@/components/dispatch/SuggestionList";
 import { useToast } from "@/components/Toast";
@@ -36,6 +37,7 @@ type OrderStep = (typeof ORDER_STEPS)[number]["id"];
 
 // عبور با Back در مسیریاب SPA نباید پیش‌نویس را از بین ببرد. فقط حافظه همین تب؛ بدون localStorage/sessionStorage.
 let draft: { owner: number; form: OrderValues; items: Item[]; baseline: string; requestKey: string; step: OrderStep } | null = null;
+tokenStore.onBoundary(() => { draft = null; });
 export const hasOrderDraft = (owner: number) => draft?.owner === owner;
 
 function Section({ title, children }: { title?: string; children: React.ReactNode }) {
@@ -76,6 +78,7 @@ function deliveryErrors(form: OrderValues) {
 
 export function OrderFormModal({ open, onClose, mobile }: { open: boolean; onClose: () => void; mobile: boolean }) {
   const me = useMe();
+  const sessionRevision = useRef(tokenStore.revision()).current;
   const toast = useToast();
   const queryClient = useQueryClient();
   const { data: products = [] } = useProducts();
@@ -116,10 +119,10 @@ export function OrderFormModal({ open, onClose, mobile }: { open: boolean; onClo
   }, [open, me.id]);
   useEffect(() => { if (draft && draft.owner !== me.id) draft = null; }, [me.id]);
   useEffect(() => {
-    if (!open) return;
+    if (!open || !tokenStore.active(sessionRevision)) return;
     if (dirty) draft = { owner: me.id, form, items, baseline: baseline.current, requestKey, step };
     else if (draft?.owner === me.id) draft = null;
-  }, [open, dirty, form, items, me.id, requestKey, step]);
+  }, [open, dirty, form, items, me.id, requestKey, sessionRevision, step]);
   useEffect(() => {
     if (!open || !dirty) return;
     const leave = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };

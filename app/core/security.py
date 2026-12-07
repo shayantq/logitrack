@@ -83,7 +83,7 @@ bcrypt_context = CryptContext(schemes=['bcrypt'], deprecated='auto')
 
 
 def create_access_token(username: str, user_id: int, expiry_time: timedelta, token_version: int = 0,
-                        *, session_family: str | None = None) -> str:
+                        *, session_family: str | None = None, organization_id: int | None = None) -> str:
     """tv = نسخه توکن کاربر؛ با بازنشانی رمز یا غیرفعال‌سازی زیاد می‌شود و توکن‌های قدیمی باطل می‌شوند."""
     expires = datetime.now(timezone.utc) + expiry_time
     encode = {
@@ -94,4 +94,5 @@ def create_access_token(username: str, user_id: int, expiry_time: timedelta, tok
     }
     if session_family is not None:
         encode['sid'] = session_family
+        encode['org'] = organization_id
     return jwt.encode(encode, SECRET_KEY, algorithm=ALGORITHM)

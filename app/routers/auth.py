@@ -1,16 +1,16 @@
 from app.schemas.user import CreateUserRequest, MessageResponse, PasswordResetChannels, PasswordResetConfirmIn, PasswordResetRequestIn, UserResponse
-from app.models import User
+from app.models import RoleEnum, User
 from app.database import db_dependency
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi import APIRouter, Cookie, Depends, Form, HTTPException, Path, Request, Response
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 from starlette import status
 from app.dependencies import current_user_dependency, user_dependency
 from app.services import passkey_service, session_service, user_service
 from app.services.exceptions import DomainError
-from app.core import demo
+from app.core import demo, offline_queues
 from app.core.rate_limit import login_failure_limiter, password_reset_confirm_limiter, password_reset_request_limiter
 
 router = APIRouter(
@@ -82,7 +82,7 @@ def refresh_access_token(request: Request, response: Response, db: db_dependency
             deadline = demo.browser_session_deadline(refresh_token)
             if deadline is None:
                 raise session_service.SessionInvalid()
-            return demo.access_payload(deadline)
+            return demo.access_payload(deadline, refresh_token)
         issued = session_service.refresh(db, refresh_token)
     except session_service.SessionInvalid:
         session_service.clear_cookie(request, response)
@@ -101,6 +101,42 @@ def logout(request: Request, response: Response, db: db_dependency,
     session_service.clear_cookie(request, response)
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
+
+
+class OfflineQueueKeyIn(BaseModel):
+    queue: Literal["delivery", "picking"]
+    legacy_public_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{87}$")
+
+
+class OfflineQueueKeyOut(BaseModel):
+    key: str
+    partition: str
+
+
+@router.post("/offline-queue-key", response_model=OfflineQueueKeyOut)
+def offline_queue_key(data: OfflineQueueKeyIn, request: Request, db: db_dependency, user: user_dependency,
+                      refresh_token: Annotated[str | None, Cookie(alias=session_service.COOKIE_NAME)] = None):
+    _same_site_request(request)
+    if demo.is_demo_session(db):
+        session_id = getattr(request.state, "demo_session_id", None)
+        valid = (refresh_token and demo.browser_session_deadline(refresh_token)
+                 and session_id == demo.browser_session_id(refresh_token))
+    else:
+        family = session_service.active_browser_family(db, user, refresh_token)
+        valid = family is not None and family == getattr(request.state, "session_family", None)
+    if not valid:
+        raise HTTPException(status_code=401, detail="برای باز کردن صف ذخیره‌شده دوباره وارد شوید.")
+    if data.queue == "delivery":
+        allowed = user.role == RoleEnum.DRIVER and user.driver_status == "approved"
+    else:
+        allowed = user.role in (RoleEnum.ORG_ADMIN, RoleEnum.WAREHOUSE_MANAGER, RoleEnum.WAREHOUSE_OPERATOR)
+    if not allowed:
+        raise HTTPException(status_code=403, detail="دسترسی به صف آفلاین مجاز نیست.")
+    try:
+        key, partition = offline_queues.queue_keys(data.queue, request.state.offline_owner, data.legacy_public_key)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="کلید بازیابی صف معتبر نیست.") from None
+    return OfflineQueueKeyOut(key=key, partition=partition)
 
 
 # ---------------------------------------------------------------------------

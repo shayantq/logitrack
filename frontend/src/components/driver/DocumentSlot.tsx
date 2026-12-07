@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Camera, Check, Eye, FileUp, Loader2, Play, RotateCcw, Square, Video } from "lucide-react";
 import { authFetch, errorMessage, type Schemas } from "@/api/client";
+import { createPrivateUrl, releasePrivateUrl } from "@/lib/privateFiles";
 import {
   DOCUMENTS, MAX_IMAGE_MB, MAX_VIDEO_MB, MAX_VIDEO_SECONDS, compressImage, uploadWithProgress, videoDuration, type DocumentKind,
 } from "@/lib/driver";
@@ -31,9 +32,9 @@ export function useDocumentUrl(url: string, doc?: Doc | null) {
       setPreview(null);
       return;
     }
-    const objectUrl = URL.createObjectURL(blob);
+    const objectUrl = createPrivateUrl(blob);
     setPreview({ blob, url: objectUrl });
-    return () => URL.revokeObjectURL(objectUrl);
+    return () => releasePrivateUrl(objectUrl);
   }, [blob, enabled]);
   return enabled && preview && preview.blob === blob ? preview.url : null;
 }
@@ -178,7 +179,7 @@ function VideoRecorder({ onClose, onDone }: { onClose: () => void; onDone: (blob
   }, [phase]);
 
   useEffect(() => { startCamera(); return stopCamera; }, [startCamera, stopCamera]);
-  useEffect(() => () => { if (result) URL.revokeObjectURL(result.url); }, [result]);
+  useEffect(() => () => { if (result) releasePrivateUrl(result.url); }, [result]);
 
   useEffect(() => {
     if (phase !== "recording") return;
@@ -196,7 +197,7 @@ function VideoRecorder({ onClose, onDone }: { onClose: () => void; onDone: (blob
     rec.onstop = () => {
       const blob = new Blob(chunks, { type: (rec.mimeType || "video/webm").split(";")[0] });
       stopCamera();   // دوربین خاموش؛ حالا فقط ویدیوی ضبط‌شده نمایش داده می‌شود
-      setResult({ blob, url: URL.createObjectURL(blob) });
+      setResult({ blob, url: createPrivateUrl(blob) });
       setPhase("review");
     };
     recorder.current = rec;

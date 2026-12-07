@@ -1,11 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, ApiError, errorMessage, setUnauthorizedHandler, unwrap, type Schemas } from "@/api/client";
-import { acceptSession, endSession, LOGOUT_PENDING_KEY, restoreSession, retryLogout, SESSION_CHANGED_KEY,
-  sessionRequest, tokenStore } from "@/auth/session";
+import { acceptSession, endSession, restoreSession, retryLogout, sessionRequest, tokenStore, watchBrowserSession } from "@/auth/session";
 import { preparePasskeyLogin, verifyPasskeyLogin } from "@/auth/passkeys";
+import { useToast } from "@/components/Toast";
 import { PLATFORM_ROLES, type Role } from "@/lib/labels";
+import { protectLegacyDeliveries } from "@/pages/driver/deliveryOutbox";
+import { pickingOutbox } from "@/pages/warehouse/pickingOutbox";
 
 export type Me = Schemas["MeResponse"] & { role: Role };
 
@@ -21,9 +23,27 @@ interface AuthState {
 
 const AuthContext = createContext<AuthState | null>(null);
 
+let verifiedScope: string | null = null;
+tokenStore.onBoundary(() => { verifiedScope = null; });
+
 const meQueryOptions = {
   queryKey: ["me"],
-  queryFn: async () => (await unwrap(api.GET("/users/me"))) as Me,
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    const revision = tokenStore.revision();
+    const request = api.GET("/users/me", { signal }).then(result => {
+      if (result.response.status === 403 && tokenStore.active(revision)) tokenStore.clear();
+      return result;
+    });
+    const me = (await unwrap(request)) as Me;
+    if (!tokenStore.active(revision)) throw new ApiError("برای ادامه دوباره وارد شوید.", 401);
+    const scope = JSON.stringify([me.is_demo, me.organization_id, me.id, me.role, me.warehouse_id, me.driver_status]);
+    if (verifiedScope !== null && verifiedScope !== scope) {
+      tokenStore.clear();
+      throw new ApiError("دسترسی حساب تغییر کرده است. دوباره وارد شوید.", 401);
+    }
+    verifiedScope = scope;
+    return me;
+  },
   staleTime: 5 * 60_000,
   retry: false,
 };
@@ -53,12 +73,13 @@ export function isApprovedDriver(user: { driver_status?: string | null }): boole
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const toast = useToast();
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const hasToken = !!useSyncExternalStore(tokenStore.subscribe, tokenStore.get);
   const [bootstrapDone, setBootstrapDone] = useState(false);
   const shouldRestore = (pathname === "/app" || pathname.startsWith("/app/")) && !pathname.startsWith("/app/d/");
-  const meQuery = useQuery({ ...meQueryOptions, enabled: hasToken });
+  const meQuery = useQuery({ ...meQueryOptions, enabled: hasToken, refetchOnWindowFocus: "always", refetchOnReconnect: "always" });
 
   useEffect(() => {
     if (!shouldRestore || bootstrapDone) return;
@@ -67,42 +88,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => { current = false; };
   }, [shouldRestore, bootstrapDone]);
 
+  useLayoutEffect(() => tokenStore.onBoundary(() => queryClient.clear()), [queryClient]);
+
   useEffect(() => {
-    function storageChanged(event: StorageEvent) {
-      const signingOut = event.key === LOGOUT_PENDING_KEY && event.newValue === "1";
-      if (!signingOut && event.key !== SESSION_CHANGED_KEY) return;
-      setBootstrapDone(signingOut);
-      tokenStore.clear();
-      queryClient.clear();
-    }
-    const online = () => { void retryLogout(); };
-    window.addEventListener("storage", storageChanged);
-    window.addEventListener("online", online);
-    return () => {
-      window.removeEventListener("storage", storageChanged);
-      window.removeEventListener("online", online);
+    if (!shouldRestore) return;
+    let active = true;
+    const protect = () => {
+      void Promise.all([protectLegacyDeliveries(), pickingOutbox.protectLegacy()]).catch(() => {
+        if (active) toast.error("آماده‌سازی صف‌های قبلی کامل نشد. زبانه‌های قدیمی پسینه را ببندید و دوباره صفحه را باز کنید.");
+      });
     };
-  }, [queryClient]);
+    protect();
+    window.addEventListener("online", protect);
+    return () => { active = false; window.removeEventListener("online", protect); };
+  }, [shouldRestore, toast]);
+
+  useEffect(() => {
+    const unsubscribe = watchBrowserSession(signingOut => setBootstrapDone(signingOut));
+    const online = () => { void retryLogout(); };
+    const hide = (event: PageTransitionEvent) => {
+      if (event.persisted && tokenStore.get()) {
+        document.documentElement.style.visibility = "hidden";
+        tokenStore.clear();
+      }
+    };
+    const show = (event: PageTransitionEvent) => {
+      if (event.persisted && document.documentElement.style.visibility === "hidden") {
+        setBootstrapDone(false);
+        document.documentElement.style.removeProperty("visibility");
+      }
+    };
+    window.addEventListener("online", online);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("online", online);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
+    };
+  }, []);
 
   const logout = useCallback(() => {
     void endSession();
     setBootstrapDone(true);
-    queryClient.clear();
     navigate(meQuery.data?.is_demo ? "/" : "/app/login", { replace: true });
-  }, [meQuery.data?.is_demo, navigate, queryClient]);
+  }, [meQuery.data?.is_demo, navigate]);
 
   useEffect(() => setUnauthorizedHandler(() => {
     setBootstrapDone(true);
     tokenStore.clear();
-    queryClient.clear();
     navigate(meQuery.data?.is_demo ? "/" : "/app/login", { replace: true });
-  }), [meQuery.data?.is_demo, navigate, queryClient]);
+  }), [meQuery.data?.is_demo, navigate]);
 
   const establishSession = useCallback((token: string) => {
-    queryClient.clear();
     setBootstrapDone(true);
     acceptSession(token);
-  }, [queryClient]);
+  }, []);
 
   const finishLogin = useCallback(async (send: () => Promise<Response>, attempt: number) => {
     await sessionRequest(async () => {

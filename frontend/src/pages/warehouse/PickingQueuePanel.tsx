@@ -12,7 +12,7 @@ export function PickingQueuePanel({ listId }: { listId?: number }) {
   return <Card className="mb-4 space-y-3 p-4" data-testid="picking-queue">
     <div className="flex items-center gap-2"><CloudUpload aria-hidden className="size-5 text-brand" />
       <h2 className="font-bold">صف ارسال برداشت</h2><Badge><span role="status">{faNumber(rows.length)} اسکن</span></Badge></div>
-    {queue.storageError && <p role="alert" className="text-sm text-danger">خواندن صف از حافظهٔ مرورگر ممکن نشد.</p>}
+    {queue.storageError && <p role="alert" className="text-sm text-danger">صف در دسترس نیست. پس از اتصال، با همان حساب و سازمان دوباره تلاش کنید.</p>}
     <ul className="divide-y divide-border">
       {rows.map(entry => {
         const waiting = seen.has(entry.lineId);

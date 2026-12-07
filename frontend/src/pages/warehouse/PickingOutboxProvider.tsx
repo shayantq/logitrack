@@ -4,21 +4,11 @@ import { api, ApiError, errorMessage, newIdempotencyKey, unwrap, type Schemas } 
 import { accessTokenForRequest, tokenStore } from "@/auth/session";
 import { useToast } from "@/components/Toast";
 import { registerOfflinePage } from "@/lib/offlinePage";
-import { createOutboxStore, type OutboxEntry } from "@/lib/outbox";
 import { useInvalidateOperations } from "@/hooks/useInvalidateOperations";
+import { pickingOutbox as store, type PickingEntry as Entry, type PickingSubmission as Submission } from "./pickingOutbox";
 
-type Submission = {
-  lineId: number;
-  listId: number;
-  listCode: string;
-  productCode: string;
-  body: Schemas["PickIn"];
-};
-type Entry = OutboxEntry & Submission;
 type PickList = Schemas["PickListOut"];
-const store = createOutboxStore<Entry>("pasineh-picking-outbox", "id");
-const summaryKey = "pasineh-picking-pending-count";
-const storageErrorText = "ذخیرهٔ اسکن در مرورگر ممکن نشد. فضای ذخیره‌سازی و تنظیمات مرورگر را بررسی کنید.";
+const storageErrorText = "این اسکن ذخیره نشد. اتصال و فضای مرورگر را بررسی کنید و دوباره تلاش کنید.";
 const totalForLine = (entries: Entry[], lineId: number) =>
   entries.reduce((sum, entry) => sum + (entry.lineId === lineId ? entry.body.quantity : 0), 0);
 
@@ -60,16 +50,15 @@ export function PickingOutboxProvider({ owner, children }: { owner: string; chil
     let wakeAgain = false;
     let resume = true;
     let timer: number | undefined;
-    const current = () => active && tokenStore.revision() === revision;
+    const current = () => active && tokenStore.active(revision);
     const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(`pasineh-picking:${owner}`) : null;
     const broadcast = (kind: "changed" | "confirmed") => { if (current()) channel?.postMessage(kind); };
 
     async function read() {
-      const saved = await store.list(owner);
+      const saved = await store.list(owner, revision);
       if (current()) {
         setEntries(saved);
         setStorageError(false);
-        try { sessionStorage.setItem(summaryKey, String(saved.length)); } catch { /* private browsing */ }
       }
       return saved;
     }
@@ -82,25 +71,25 @@ export function PickingOutboxProvider({ owner, children }: { owner: string; chil
       try {
         result = await unwrap(api.POST("/picking/lines/{line_id}/pick", {
           params: { path: { line_id: entry.lineId }, header: { "Idempotency-Key": entry.id } },
-          body: entry.body, headers: { Authorization: `Bearer ${token}` },
+          body: entry.body, headers: { Authorization: `Bearer ${token}`, "X-Pasineh-Offline-Owner": owner },
           signal: typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(15_000) : undefined,
         }));
       } catch (error) {
+        if (!current()) return false;
         if (!(error instanceof ApiError)) throw error;
         const status = error.status;
         const blocked = !!status && status < 500 && ![401, 408, 425, 429].includes(status);
-        const saved = await store.update(entry, { attempts: entry.attempts + 1,
+        const saved = await store.update(entry, revision, { attempts: entry.attempts + 1,
           retryAt: Date.now() + Math.min(60_000, 1500 * 2 ** Math.min(entry.attempts, 6)),
           error: { message: errorMessage(error), blocked } });
         if (saved.updated) broadcast("changed");
         return false;
       }
-      if (current()) {
-        queryClient.setQueryData(["pick-list", entry.listId], result);
-        queryClient.setQueriesData<PickList[]>({ queryKey: ["pick-lists"] }, lists =>
-          lists?.map(list => list.id === result.id ? result : list));
-      }
-      const completed = await store.update(entry, null);
+      if (!current()) return false;
+      queryClient.setQueryData(["pick-list", entry.listId], result);
+      queryClient.setQueriesData<PickList[]>({ queryKey: ["pick-lists"] }, lists =>
+        lists?.map(list => list.id === result.id ? result : list));
+      const completed = await store.update(entry, revision, null);
       if (completed.updated) broadcast("changed");
       return true;
     }
@@ -118,7 +107,7 @@ export function PickingOutboxProvider({ owner, children }: { owner: string; chil
         const flush = async () => {
           const held = new Set<number>();
           let confirmed = false;
-          for (const entry of await store.list(owner)) {
+          for (const entry of await store.list(owner, revision)) {
             if (!current() || !navigator.onLine) break;
             if (held.has(entry.lineId)) continue;
             if (entry.error?.blocked || (!force && entry.retryAt > Date.now()) || !(await send(entry))) held.add(entry.lineId);
@@ -169,40 +158,36 @@ export function PickingOutboxProvider({ owner, children }: { owner: string; chil
       window.removeEventListener("online", reconnect);
       window.removeEventListener("offline", wake);
       window.removeEventListener("focus", wake);
-      try { sessionStorage.removeItem(summaryKey); } catch { /* private browsing */ }
     };
   }, [owner, queryClient, revision, toast, invalidate]);
 
   const enqueue = async (scan: Submission, remaining: number) => {
-    if (!tokenStore.get() || tokenStore.revision() !== revision) throw new ApiError("برای ادامه دوباره وارد شوید.", 401);
+    if (!tokenStore.active(revision)) throw new ApiError("برای ادامه دوباره وارد شوید.", 401);
     const entry: Entry = { ...scan, owner, id: newIdempotencyKey(), createdAt: Date.now(), attempts: 0, retryAt: 0, revision: 0 };
     try {
-      let count = 0;
-      const saved = await store.add(entry, pending => {
-        count = pending.length + 1;
+      const saved = await store.add(entry, revision, pending => {
         const available = remaining - totalForLine(pending, scan.lineId);
         if (!Number.isSafeInteger(scan.body.quantity) || scan.body.quantity < 1 || scan.body.quantity > Math.min(available, 10_000_000))
           throw new ApiError("تعداد برداشت از ماندهٔ قابل اسکن بیشتر است یا معتبر نیست.");
         // Concurrent tabs append in transaction order, including scans in the same millisecond.
         return { ...entry, createdAt: pending.reduce((time, row) => Math.max(time, row.createdAt + 1), entry.createdAt) };
       });
-      if (tokenStore.revision() === revision) {
+      if (tokenStore.active(revision)) {
         setEntries(previous => previous.some(row => row.id === saved.id) ? previous : [...previous, saved]);
-        try { sessionStorage.setItem(summaryKey, String(count)); } catch { /* private browsing */ }
       }
     } catch (error) {
       if (error instanceof ApiError) throw error;
       throw new ApiError(storageErrorText);
     }
-    if (tokenStore.revision() === revision) notify.current();
+    if (tokenStore.active(revision)) notify.current();
   };
 
   const change = async (entry: Entry, remove: boolean) => {
-    if (entry.owner !== owner || tokenStore.revision() !== revision || !entry.error || (remove && !entry.error.blocked)) return;
+    if (entry.owner !== owner || !tokenStore.active(revision) || !entry.error || (remove && !entry.error.blocked)) return;
     try {
-      await store.update(entry, remove ? null : { error: undefined, attempts: 0, retryAt: 0 });
-      notify.current();
-    } catch { toast.error(storageErrorText); }
+      await store.update(entry, revision, remove ? null : { error: undefined, attempts: 0, retryAt: 0 });
+      if (tokenStore.active(revision)) notify.current();
+    } catch { if (tokenStore.active(revision)) toast.error("تغییر در صف ذخیره نشد. دوباره تلاش کنید."); }
   };
 
   return <Context.Provider value={{ entries, sendingId, storageError, queuedQuantity: id => totalForLine(entries, id),

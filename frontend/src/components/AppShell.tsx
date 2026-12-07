@@ -3,7 +3,7 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Building2, Compass, KeyRound, LogOut, MapPinned, Menu as MenuIcon, PanelRightClose, PanelRightOpen, ShieldCheck, UserRound, X } from "lucide-react";
-import { api, authFetch, unwrap } from "@/api/client";
+import { api, unwrap } from "@/api/client";
 import { isApprovedDriver, useAuth, useMe } from "@/auth/AuthContext";
 import { TourProvider, useTour } from "@/components/tour/TourProvider";
 import { NotificationCenter } from "@/components/NotificationCenter";
@@ -12,6 +12,8 @@ import { GlobalSearch } from "@/components/GlobalSearch";
 import { demoAllows, NavLinks, navItemsFor, useClosedNavGroups } from "@/components/navigation";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { DeliveryOutboxProvider } from "@/pages/driver/DeliveryOutboxProvider";
+import { tokenStore } from "@/auth/session";
+import { fetchPrivateUrl } from "@/lib/privateFiles";
 import { PickingOutboxProvider } from "@/pages/warehouse/PickingOutboxProvider";
 import { ScanButton } from "@/components/ScanDialog";
 import { ROLE_LABELS } from "@/lib/labels";
@@ -33,7 +35,7 @@ function useOrgLogo(enabled: boolean) {
   });
   const { data: url } = useQuery({
     queryKey: ["organization-logo", profile?.has_logo, profile?.updated_at],
-    queryFn: async () => { const r = await authFetch("/organization/logo"); return r.ok ? URL.createObjectURL(await r.blob()) : null; },
+    queryFn: ({ signal }) => fetchPrivateUrl("/organization/logo", signal),
     enabled: !!profile?.has_logo, staleTime: Infinity,
   });
   return url ?? null;
@@ -89,12 +91,12 @@ export function AppShell() {
     <Shell />
     {me.gs1_sample_notice && <Gs1SampleNotice prefix={me.gs1_sample_notice} organization={me.organization?.name} />}
   </TourProvider>;
-  const owner = `${me.organization_id}:${me.id}`;
-  if (me.role === "driver" && isApprovedDriver(me)) return <DeliveryOutboxProvider key={owner} owner={owner}>{shell}</DeliveryOutboxProvider>;
+  const member = `${me.organization_id}:${me.id}`;
+  const owner = me.is_demo ? `demo:${tokenStore.demoSession() ?? ""}:${member}` : member;
+  const queueKey = `${tokenStore.revision()}:${owner}`;
+  if (me.role === "driver" && isApprovedDriver(me)) return <DeliveryOutboxProvider key={queueKey} owner={owner}>{shell}</DeliveryOutboxProvider>;
   if (["org_admin", "warehouse_manager", "warehouse_operator"].includes(me.role)) {
-    // The demo database can assign the same organization and user IDs as the primary database.
-    const pickingOwner = me.is_demo ? `demo:${owner}` : owner;
-    return <PickingOutboxProvider key={pickingOwner} owner={pickingOwner}>{shell}</PickingOutboxProvider>;
+    return <PickingOutboxProvider key={queueKey} owner={owner}>{shell}</PickingOutboxProvider>;
   }
   return shell;
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, type ReactNode } from "react";
+import { lazy, Suspense, useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider, homePathFor, isApprovedDriver, useAuth } from "./auth/AuthContext";
 import type { Role } from "./lib/labels";
@@ -93,6 +93,26 @@ function PageLoader() {
   return <div className="grid min-h-[50vh] place-items-center" data-testid="loading"><Spinner className="size-7" /></div>;
 }
 
+function watchConnectivity(listener: () => void) {
+  window.addEventListener("online", listener);
+  window.addEventListener("offline", listener);
+  return () => {
+    window.removeEventListener("online", listener);
+    window.removeEventListener("offline", listener);
+  };
+}
+
+function LoginConnection({ children }: { children: ReactNode }) {
+  const online = useSyncExternalStore(watchConnectivity, () => navigator.onLine);
+  if (online) return children;
+  return (
+    <main className="grid min-h-[65dvh] place-content-center gap-2 px-6 text-center" role="status" data-testid="offline-session-locked">
+      <h1 className="text-xl font-bold">ورود در حالت آفلاین در دسترس نیست</h1>
+      <p className="text-sm leading-7 text-text-2">پس از اتصال، با همان حساب و سازمان وارد شوید تا به کارهای ذخیره‌شده دسترسی داشته باشید.</p>
+    </main>
+  );
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth();
   const location = useLocation();
@@ -174,7 +194,7 @@ export function App() {
           <Route path="/privacy" element={fade(<PrivacyPage />)} />
           <Route path="/pricing" element={fade(<PricingPage />)} />
           <Route path="/support/:token" element={fade(<SupportPage />)} />
-          <Route path="/app/login" element={fade(<LoginPage />)} />
+          <Route path="/app/login" element={<LoginConnection>{fade(<LoginPage />)}</LoginConnection>} />
           <Route path="/app/d/:token" element={<DemoEntryPage />} />
           <Route path="/app/forgot-password" element={fade(<ForgotPasswordPage />)} />
           <Route path="/app/change-password" element={<RequireLogin>{fade(<ChangePasswordPage />)}</RequireLogin>} />

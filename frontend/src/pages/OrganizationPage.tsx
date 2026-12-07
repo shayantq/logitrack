@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ImageUp, Palette, Save, Trash2 } from "lucide-react";
 import { api, authFetch, errorMessage, unwrap, type Schemas } from "@/api/client";
+import { fetchPrivateUrl } from "@/lib/privateFiles";
 import { CitySelect } from "@/components/CitySelect";
 import { useToast } from "@/components/Toast";
 import { useProvinces } from "@/hooks/data";
@@ -55,7 +56,7 @@ export default function OrganizationPage() {
 
   const { data: logoUrl } = useQuery({
     queryKey: ["organization-logo", profile?.has_logo, profile?.updated_at],
-    queryFn: async () => { const res = await authFetch("/organization/logo"); return res.ok ? URL.createObjectURL(await res.blob()) : null; },
+    queryFn: ({ signal }) => fetchPrivateUrl("/organization/logo", signal),
     enabled: !!profile?.has_logo,
   });
   const afterChange = (p: Profile) => { queryClient.setQueryData(["organization-profile"], p); queryClient.invalidateQueries({ queryKey: ["me"] }); };

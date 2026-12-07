@@ -30,6 +30,12 @@ PERMISSIONS_POLICY = "camera=(self), microphone=(self), geolocation=(self), paym
 DEVELOPMENT_DOCS_PATHS = frozenset(("/docs", "/docs/oauth2-redirect", "/redoc"))
 _SCRIPT = re.compile(r"<script>(.*?)</script>", re.S)
 GA_DOCUMENT = "pasineh.ga_document"
+
+
+def private_response(scope) -> bool:
+    return scope.get("path", "").startswith(NO_STORE_PREFIXES) or any(
+        name.lower() == b"authorization" for name, _ in scope.get("headers", ())
+    )
 GA_REFERRER_POLICY = "strict-origin"
 _GOOGLE_TAG = "https://www.googletagmanager.com"
 _GA_COLLECTORS = "https://www.google-analytics.com https://region1.google-analytics.com"
@@ -90,7 +96,7 @@ class SecurityHeadersMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
-        no_store = path.startswith(NO_STORE_PREFIXES)
+        no_store = private_response(scope)
         csp_header = (
             b"content-security-policy-report-only"
             if self.development_docs and path in DEVELOPMENT_DOCS_PATHS

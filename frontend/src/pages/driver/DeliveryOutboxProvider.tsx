@@ -4,9 +4,9 @@ import { api, ApiError, authFetch, errorMessage, newIdempotencyKey, unwrap } fro
 import { accessTokenForRequest, tokenStore } from "@/auth/session";
 import { useToast } from "@/components/Toast";
 import { registerOfflinePage } from "@/lib/offlinePage";
-import { addDelivery, listDeliveries, OFFLINE_SUMMARY_KEY, updateDelivery, type DeliveryEntry, type DeliverySubmission } from "./deliveryOutbox";
+import { addDelivery, listDeliveries, updateDelivery, type DeliveryEntry, type DeliverySubmission } from "./deliveryOutbox";
 
-const STORAGE_ERROR = "ذخیرهٔ صف در مرورگر در دسترس نیست. فضای ذخیره‌سازی و تنظیمات مرورگر را بررسی کنید.";
+const STORAGE_ERROR = "این گزارش تحویل ذخیره نشد. اتصال و فضای مرورگر را بررسی کنید و دوباره تلاش کنید.";
 const online = () => navigator.onLine !== false;
 const timeout = (ms: number) => typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
 
@@ -18,7 +18,8 @@ async function sendPhoto(entry: DeliveryEntry, authorization: string) {
   form.append("delivery_method", photo.method);
   if (photo.note) form.append("method_note", photo.note);
   const response = await authFetch(`/orders/${entry.orderId}/attempts/${attemptNo}/photo?photo_type=${photo.type}`, {
-    method: "POST", body: form, signal: timeout(45_000), headers: { Authorization: authorization, "Idempotency-Key": entry.id },
+    method: "POST", body: form, signal: timeout(45_000),
+    headers: { Authorization: authorization, "Idempotency-Key": entry.id, "X-Pasineh-Offline-Owner": entry.owner },
   }).catch(() => { throw new ApiError("ارتباط هنگام ارسال عکس قطع شد. ارسال دوباره خودکار انجام می‌شود."); });
   if (!response.ok) throw new ApiError(errorMessage(await response.json().catch(() => undefined), "ارسال عکس انجام نشد."), response.status);
 }
@@ -52,14 +53,13 @@ export function DeliveryOutboxProvider({ owner, children }: { owner: string; chi
     let resume = true;
     let timer: number | undefined;
     const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("pasineh-delivery-outbox") : null;
-    const currentSession = () => active && tokenStore.revision() === sessionRevision;
+    const currentSession = () => active && tokenStore.active(sessionRevision);
     const markChange = () => { if (active) channel?.postMessage("changed"); };
     async function readEntries() {
-      const saved = await listDeliveries(owner);
+      const saved = await listDeliveries(owner, sessionRevision);
       if (currentSession()) {
         setEntries(saved);
         setStorageError(false);
-        try { sessionStorage.setItem(OFFLINE_SUMMARY_KEY, String(saved.length)); } catch { /* private browsing */ }
       }
       return saved;
     }
@@ -82,14 +82,15 @@ export function DeliveryOutboxProvider({ owner, children }: { owner: string; chi
           const { body, photo } = job.work;
           const saved = await unwrap(api.POST("/orders/{order_id}/delivery-outcome", {
             params: { path: { order_id: job.orderId }, header: { "Idempotency-Key": job.id } },
-            headers: { Authorization: auth }, signal: timeout(15_000), body,
+            headers: { Authorization: auth, "X-Pasineh-Offline-Owner": owner }, signal: timeout(15_000), body,
           }));
+          if (!currentSession()) return;
           if (saved.attempt_no !== body.expected_attempt_no) throw new ApiError("سرور شمارهٔ تلاش را تأیید نکرد. ارسال دوباره خودکار انجام می‌شود.", 502);
           void queryClient.invalidateQueries({ queryKey: ["orders"] });
           void queryClient.invalidateQueries({ queryKey: ["vehicles"] });
           void queryClient.invalidateQueries({ queryKey: ["action-center"] });
           if (photo) {
-            const checkpoint = await updateDelivery(job, { work: { kind: "photo", attemptNo: saved.attempt_no, photo }, attempts: 0, retryAt: 0, error: undefined });
+            const checkpoint = await updateDelivery(job, sessionRevision, { work: { kind: "photo", attemptNo: saved.attempt_no, photo }, attempts: 0, retryAt: 0, error: undefined });
             if (!checkpoint.updated || !checkpoint.next) return;
             job = checkpoint.next;
             afterStatus = true;
@@ -102,17 +103,19 @@ export function DeliveryOutboxProvider({ owner, children }: { owner: string; chi
           if (!photoAuth) return;
           await sendPhoto(job, photoAuth);
         }
-        const completed = await updateDelivery(job, null);
+        if (!currentSession()) return;
+        const completed = await updateDelivery(job, sessionRevision, null);
         if (completed.updated) {
           markChange();
           if (currentSession()) toast.success(outcome === "failed" ? "تحویل ناموفق ثبت شد. سازمان دربارهٔ ادامهٔ کار تصمیم می‌گیرد."
             : afterStatus ? "تحویل و عکس ثبت شدند." : "تحویل ثبت شد.");
         }
       } catch (error) {
+        if (!currentSession()) return;
         if (!(error instanceof ApiError)) throw error;
         const status = error.status;
         const blocked = !!status && status < 500 && ![401, 408, 425, 429].includes(status);
-        const updated = await updateDelivery(job, {
+        const updated = await updateDelivery(job, sessionRevision, {
           attempts: job.attempts + 1, retryAt: Date.now() + Math.min(60_000, 1500 * 2 ** Math.min(job.attempts, 6)),
           error: { message: errorMessage(error), blocked },
         });
@@ -174,33 +177,31 @@ export function DeliveryOutboxProvider({ owner, children }: { owner: string; chi
       window.removeEventListener("offline", wake);
       window.removeEventListener("focus", wake);
       channel?.close();
-      try { sessionStorage.removeItem(OFFLINE_SUMMARY_KEY); } catch { /* private browsing */ }
     };
   }, [owner, queryClient, sessionRevision, toast]);
 
   const enqueue = async ({ orderId, trackingCode, body, photo }: DeliverySubmission) => {
-    if (!tokenStore.get() || tokenStore.revision() !== sessionRevision) throw new ApiError("برای ادامه دوباره وارد شوید.", 401);
+    if (!tokenStore.active(sessionRevision)) throw new ApiError("برای ادامه دوباره وارد شوید.", 401);
     const entry: DeliveryEntry = {
       owner, id: newIdempotencyKey(), orderId, trackingCode, createdAt: Date.now(), revision: 0, attempts: 0, retryAt: 0,
       work: { kind: "outcome", body, photo },
     };
-    try { await addDelivery(entry); }
+    try { await addDelivery(entry, sessionRevision); }
     catch (error) {
       if (error instanceof DOMException && error.name === "ConstraintError") throw new ApiError("نتیجهٔ این سفارش در صف ارسال است.");
       throw new ApiError(STORAGE_ERROR);
     }
-    if (tokenStore.revision() !== sessionRevision) return;
+    if (!tokenStore.active(sessionRevision)) return;
     setEntries(saved => [...saved.filter(row => row.orderId !== orderId), entry]);
-    try { sessionStorage.setItem(OFFLINE_SUMMARY_KEY, String(new Set([...entries.map(row => row.orderId), orderId]).size)); } catch { /* private browsing */ }
     notify.current();
   };
 
   const changeEntry = async (entry: DeliveryEntry, discard: boolean) => {
     try {
-      if (entry.owner !== owner || tokenStore.revision() !== sessionRevision) return;
-      await updateDelivery(entry, discard ? null : { error: undefined, attempts: 0, retryAt: 0 });
-      notify.current();
-    } catch { toast.error(STORAGE_ERROR); }
+      if (entry.owner !== owner || !tokenStore.active(sessionRevision)) return;
+      await updateDelivery(entry, sessionRevision, discard ? null : { error: undefined, attempts: 0, retryAt: 0 });
+      if (tokenStore.active(sessionRevision)) notify.current();
+    } catch { if (tokenStore.active(sessionRevision)) toast.error("تغییر در صف ذخیره نشد. دوباره تلاش کنید."); }
   };
 
   return (

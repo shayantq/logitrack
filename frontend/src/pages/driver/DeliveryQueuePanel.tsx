@@ -14,7 +14,7 @@ export function DeliveryQueuePanel() {
         <h2 className="font-bold">صف ارسال تحویل</h2>
         <Badge><span role="status">{faNumber(entries.length)} مورد</span></Badge>
       </div>
-      {storageError && <p role="alert" className="text-sm text-danger">خواندن صف از حافظهٔ مرورگر ممکن نشد.</p>}
+      {storageError && <p role="alert" className="text-sm text-danger">صف در دسترس نیست. پس از اتصال، با همان حساب و سازمان دوباره تلاش کنید.</p>}
       <ul className="divide-y divide-border" role="list">
         {entries.map(entry => {
           const sending = sendingId === entry.id;

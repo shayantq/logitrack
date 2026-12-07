@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { EyeOff, ImagePlus, Lock, Send, ShieldCheck, X } from "lucide-react";
-import { authFetch } from "@/api/client";
+import { fetchPrivateUrl } from "@/lib/privateFiles";
 import { faShortDateTime } from "@/lib/format";
 import { type Side, type Ticket } from "@/lib/tickets";
 import { Modal } from "@/ui/overlays";
@@ -18,11 +18,7 @@ const SIDE_NAME: Record<string, string> = { platform: "پشتیبانی پسین
 function useImage(url: string, auth: boolean) {
   return useQuery({
     queryKey: ["ticket-image", url],
-    queryFn: async () => {
-      if (!auth) return url;
-      const res = await authFetch(url);
-      return res.ok ? URL.createObjectURL(await res.blob()) : null;
-    },
+    queryFn: ({ signal }) => auth ? fetchPrivateUrl(url, signal) : url,
     staleTime: Infinity,
   }).data ?? null;
 }

@@ -18,8 +18,9 @@ from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as Poo
 
 from app.database import db_dependency
 from app.core.http_security import (
-    GA_DOCUMENT, GA_REFERRER_POLICY, NO_STORE_PREFIXES, SecurityHeadersMiddleware, build_csp, install_access_log_redaction,
+    GA_DOCUMENT, GA_REFERRER_POLICY, SecurityHeadersMiddleware, build_csp, install_access_log_redaction, private_response,
 )
+from app.core.offline_queues import wrapping_public_key
 from app.core.observability import MetricsMiddleware, configure_logging, render_metrics
 from app.core.request_context import RequestContextMiddleware, request_id
 from app.core.security import enforce_production_settings, is_production
@@ -116,6 +117,8 @@ def serve_react_app(request: Request):
         return JSONResponse(status_code=404, content={"error": "اپ React ساخته نشده است (cd frontend && npm run build)."})
     path = request.url.path.rstrip("/") or "/"
     headers = NO_CACHE if path in PUBLIC_PAGES else {"Cache-Control": "no-store", "X-Robots-Tag": NO_INDEX}
+    if path == "/app" or path.startswith("/app/"):
+        index_html = index_html.replace("<head>", f'<head>\n    <meta name="pasineh-offline-wrap-key" content="{wrapping_public_key()}">', 1)
     if (_PRODUCTION and request.url.scheme == _SITE_URL.scheme and request.url.netloc.lower() in _GA_HOSTS
             and os.getenv("VITE_GA_ENABLED") == "true"
             and _GA_ID.fullmatch(os.getenv("VITE_GA_MEASUREMENT_ID", ""))):
@@ -346,6 +349,6 @@ async def unexpected_error_handler(request: Request, exc: Exception):
     body = _error_body(500, f"خطای غیرمنتظره سرور؛ با کد پیگیری {rid} به پشتیبانی اطلاع دهید. هیچ تغییری ذخیره نشد.")
     body["request_id"] = rid
     headers = {"X-Request-ID": rid}
-    if request.url.path.startswith(NO_STORE_PREFIXES):
+    if private_response(request.scope):
         headers["Cache-Control"] = "no-store"
     return JSONResponse(status_code=500, content=body, headers=headers)

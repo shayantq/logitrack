@@ -2,14 +2,15 @@
  * تلاش‌های تحویل سفارش و مدرک هر کدام، و تعیین تکلیف تحویل ناموفق.
  * کالای سفارش ناموفق تا تصمیم سر جایش می‌ماند: تحویل دوباره (بازه و خودروی تازه)، برگشت به انبار، یا اختلاف.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Camera, RotateCcw, Scale, Undo2 } from "lucide-react";
-import { api, authFetch, errorMessage, unwrap, type Schemas } from "@/api/client";
+import { api, errorMessage, unwrap, type Schemas } from "@/api/client";
 import { useMe } from "@/auth/AuthContext";
 import { useToast } from "@/components/Toast";
 import { useVehicles } from "@/hooks/data";
 import { faNumber, faShortDateTime } from "@/lib/format";
+import { fetchPrivateUrl, releasePrivateUrl } from "@/lib/privateFiles";
 import { confirmDialog, promptDialog } from "@/ui/dialogs";
 import { Modal } from "@/ui/overlays";
 import { Badge, Button, Field, Input, Select, Textarea, ErrorState } from "@/ui/primitives";
@@ -30,6 +31,9 @@ const tomorrowAt = (hour: number) => { const d = new Date(); d.setDate(d.getDate
 
 export function DeliveryAttempts({ order }: { order: Order }) {
   const [photo, setPhoto] = useState<string | null>(null);
+  const photoRequest = useRef<AbortController>();
+  useEffect(() => () => photoRequest.current?.abort(), [order.id]);
+  useEffect(() => () => { if (photo) releasePrivateUrl(photo); }, [photo]);
   const toast = useToast();
   const { data = [], error, refetch } = useQuery({
     queryKey: ["order-attempts", order.id, order.delivery_attempt_count, order.failure_resolution],
@@ -37,9 +41,18 @@ export function DeliveryAttempts({ order }: { order: Order }) {
     enabled: (order.delivery_attempt_count ?? 0) > 0,
   });
   const showPhoto = async (attempt: number, evidence: number) => {
-    const res = await authFetch(`/orders/${order.id}/attempts/${attempt}/evidence/${evidence}/file`);
-    if (res.ok) setPhoto(URL.createObjectURL(await res.blob()));
-    else toast.error("عکس در دسترس نیست.");
+    photoRequest.current?.abort();
+    const request = new AbortController();
+    photoRequest.current = request;
+    try {
+      const url = await fetchPrivateUrl(`/orders/${order.id}/attempts/${attempt}/evidence/${evidence}/file`, request.signal);
+      if (request.signal.aborted) {
+        if (url) releasePrivateUrl(url);
+      } else if (url) setPhoto(url);
+      else toast.error("عکس در دسترس نیست.");
+    } catch (error) {
+      if (!request.signal.aborted && !(error instanceof DOMException && error.name === "AbortError")) toast.error("عکس در دسترس نیست.");
+    }
   };
   if (error) return <ErrorState error={error} onRetry={refetch} />;
   if (!data.length) return null;
@@ -72,7 +85,7 @@ export function DeliveryAttempts({ order }: { order: Order }) {
           </li>
         ))}
       </ul>
-      <Modal open={!!photo} onClose={() => setPhoto(null)} title="عکس مدرک تحویل" size="lg">
+      <Modal open={!!photo} onClose={() => { photoRequest.current?.abort(); setPhoto(null); }} title="عکس مدرک تحویل" size="lg">
         {photo && <img src={photo} alt="مدرک تحویل" className="mx-auto max-h-[70dvh] rounded-xl" data-testid="attempt-photo-image" />}
       </Modal>
     </section>

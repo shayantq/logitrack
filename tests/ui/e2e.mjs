@@ -4,6 +4,7 @@
 //   استفاده:  node e2e.mjs http://localhost:8002   (داده می‌نویسد — فقط روی استک تست)
 import { appendFileSync } from "node:fs";
 import { chromium } from "playwright";
+import { assertSealedQueue, verifyLegacyPicking, verifyProofPreviewRevocation, verifySharedDeviceDelivery } from "./offline-sessions.mjs";
 import { verifyPlatformContactAccess } from "./platform-contact-access.mjs";
 import { waitForPageCondition } from "./wait-for-page-condition.mjs";
 
@@ -20,6 +21,8 @@ function check(scope, label, ok, detail = "") {
 
 // WebGL نرم‌افزاری برای شهر سه‌بعدی صفحه اصلی در حالت بدون‌سر
 // دوربین/میکروفون ساختگی برای تست ضبط ویدیوی احراز هویت
+// Playwright 1.49 needs this to apply offline emulation to service workers as well as pages.
+process.env.PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS = "1";
 const browser = await chromium.launch({ args: [
   "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
   "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
@@ -2334,6 +2337,9 @@ const taskOrder = await apiCall(adminToken, "POST", "/orders/", {
 const taskList = await apiCall(opsToken, "POST", "/picking/lists", { warehouse_id: opsWarehouse, strategy: "single", order_ids: [taskOrder.id],
   staging_location_id: (await apiCall(opsToken, "GET", `/warehouses/${opsWarehouse}/locations`)).find(l => l.code === stgCode).id });
 const taskLine = taskList.lines[0];
+const pickingOwner = await apiCall(await apiToken("qazvin_manager", "manager123"), "GET", "/users/me");
+await verifyLegacyPicking({ browser, base: BASE, owner: `${pickingOwner.organization_id}:${pickingOwner.id}` });
+check("offline-sessions", "legacy picks are sealed before sign-in and only the owner recovers the draft", true);
 await session("my-tasks", "qazvin_manager", "manager123", async page => {
   await page.goto(`${BASE}/app/my-tasks`);
   const card = page.locator("[data-kind=pick]", { hasText: taskOrder.tracking_code }).first();
@@ -2370,8 +2376,14 @@ await session("my-tasks", "qazvin_manager", "manager123", async page => {
   await page.click("[data-testid=task-submit]");
   if (taskLine.lot_number) { await page.fill("[data-testid=task-input]", taskLine.lot_number); await page.click("[data-testid=task-submit]"); }
   const confirmed = pickResponse(page, taskLine.id);
-  await page.click("[data-testid=task-submit]");
-  await page.waitForSelector("[data-testid=task-run]", { state: "detached", timeout: 10000 });
+  await page.context().setOffline(true);
+  try {
+    await page.click("[data-testid=task-submit]");
+    await page.getByTestId("picking-queue-item").waitFor();
+    await assertSealedQueue(page, "pasineh-picking-outbox", 1, [opsProduct.sku, taskList.code]);
+  } finally {
+    await page.context().setOffline(false);
+  }
   const response = await confirmed;
   const line = (await apiCall(opsToken, "GET", `/picking/lists/${taskList.id}`)).lines[0];
   check("my-tasks", "steps record the pick", response.ok() && line.status === "picked" && line.picked_quantity === 1, JSON.stringify(line));
@@ -2473,19 +2485,17 @@ await session("reliability-driver", "qazvin_driver1", "driver123", async page =>
   await page.setInputFiles("[data-testid=outcome-photo]", { name: "proof.png", mimeType: "image/png",
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64") });
   await choose(page, "[data-testid=outcome-method]", "left_at_door");
-  await page.context().setOffline(true);
-  try {
-    await page.waitForSelector("[data-testid=offline-banner][data-online=false]");
-    await page.click("[data-testid=outcome-save]");
-    await page.waitForSelector("[data-testid=outcome-modal]", { state: "detached" });
-    const queued = page.locator('[data-testid="delivery-queue-item"][data-phase="outcome"]', { hasText: proofOrder.tracking_code });
-    await queued.waitFor();
-    check("reliability", "delivery and proof are queued offline", await proofCard.getByTestId("driver-deliver").count() === 0);
-  } finally {
-    await page.context().setOffline(false);
-  }
-  await page.getByTestId("toast").filter({ hasText: "تحویل و عکس ثبت شدند." }).waitFor();
-  check("reliability", "driver proof is confirmed after reconnecting", true);
+  await verifySharedDeviceDelivery({
+    page, base: BASE, proofOrder,
+    submit: async () => {
+      await page.waitForSelector("[data-testid=offline-banner][data-online=false]");
+      await page.click("[data-testid=outcome-save]");
+      await page.waitForSelector("[data-testid=outcome-modal]", { state: "detached" });
+      check("reliability", "delivery and proof are queued offline", await proofCard.getByTestId("driver-deliver").count() === 0);
+    },
+    attempts: () => apiCall(reliabilityAdmin, "GET", `/orders/${proofOrder.id}/attempts`),
+  });
+  check("offline-sessions", "offline logout, tab expiry and account switches keep delivery drafts private and recoverable once", true);
 
   const failCard = page.locator("[data-testid=driver-order]", { hasText: failOrder.tracking_code });
   await failCard.locator("[data-testid=driver-fail]").click();
@@ -2526,7 +2536,8 @@ await session("reliability-admin", "qazvin_admin", "admin123", async page => {
   await page.waitForSelector("[data-testid=attempt-photo-image]");
   check("reliability", "evidence shows the delivery method, not a verified identity", (await page.textContent("[data-testid=attempt-evidence]")).includes("گذاشتن پشت در"));
   check("reliability", "staff can open the delivery photo", true);
-  await page.keyboard.press("Escape");
+  await verifyProofPreviewRevocation(page);
+  check("offline-sessions", "closing proof preview revokes its object URL", true);
 
   await page.goto(`${BASE}/app/exceptions`);
   await page.waitForSelector("[data-testid=exceptions-scan]");

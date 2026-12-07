@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Building, Plus, Power, Users, IdCard } from "lucide-react";
-import { api, authFetch, errorMessage, type Schemas, unwrap } from "@/api/client";
+import { api, errorMessage, type Schemas, unwrap } from "@/api/client";
+import { fetchPrivateUrl } from "@/lib/privateFiles";
 import { useMe } from "@/auth/AuthContext";
 import { tokenStore } from "@/auth/session";
 import { useToast } from "@/components/Toast";
@@ -146,7 +147,7 @@ function ProfileModal({ orgId, onClose }: { orgId: number | null; onClose: () =>
   });
   const { data: logo } = useQuery({
     queryKey: ["platform-logo", orgId, p?.updated_at],
-    queryFn: async () => { const r = await authFetch(`/platform/organizations/${orgId}/logo`); return r.ok ? URL.createObjectURL(await r.blob()) : null; },
+    queryFn: ({ signal }) => fetchPrivateUrl(`/platform/organizations/${orgId}/logo`, signal),
     enabled: !!p?.has_logo,
   });
   return (

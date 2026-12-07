@@ -78,9 +78,10 @@ def start(db: Session, user: User, remember: bool, token_version: int) -> Issued
 
 
 def access_payload(issued: Issued) -> dict:
-    token = create_access_token(issued.user.username, issued.user.id, timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
-                                issued.token_version, session_family=issued.family)
-    return {"access_token": token, "token_type": "bearer", "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60}
+    lifetime = min(timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES), issued.expires_at - _now())
+    token = create_access_token(issued.user.username, issued.user.id, lifetime,
+                                issued.token_version, session_family=issued.family, organization_id=issued.user.organization_id)
+    return {"access_token": token, "token_type": "bearer", "expires_in": max(0, int(lifetime.total_seconds()))}
 
 
 def _lock_family(db: Session, family: str) -> None:
@@ -196,3 +197,16 @@ def current_family(db: Session, token: str | None) -> str | None:
         return None
     row = db.query(AuthSession).filter(AuthSession.token_hash == _hash(token)).first()
     return row.family if row else None
+
+
+def active_browser_family(db: Session, user: User, token: str | None) -> str | None:
+    if not token:
+        return None
+    row = db.query(AuthSession).filter(
+        AuthSession.token_hash == _hash(token), AuthSession.user_id == user.id,
+        AuthSession.token_version == user.token_version, AuthSession.revoked_at.is_(None),
+        AuthSession.replaced_at.is_(None), AuthSession.expires_at > _now(),
+    ).first()
+    if row and row.last_used_at + (REMEMBER_IDLE if row.remember else SESSION_IDLE) > _now():
+        return row.family
+    return None
