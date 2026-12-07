@@ -29,6 +29,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      order_draft_only:
+        description: Run only the High UX order-draft navigation regression
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-cd-${{ github.ref }}
@@ -47,6 +52,7 @@ jobs:
   # ---------------------------------------------------------------------------
   lint:
     name: Lint (Ruff)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -68,6 +74,7 @@ jobs:
   # ---------------------------------------------------------------------------
   test:
     name: Tests (Pytest)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
     runs-on: ubuntu-latest
     needs: lint
     timeout-minutes: 30
@@ -135,6 +142,7 @@ jobs:
   # ---------------------------------------------------------------------------
   frontend:
     name: Frontend build
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -161,9 +169,14 @@ jobs:
   # گام ۳: تست E2E — شبیه‌سازی کاربر واقعی در مرورگر روی کل سیستم
   # ---------------------------------------------------------------------------
   e2e:
-    name: E2E (Playwright)
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.order_draft_only && 'E2E (Order draft only)' || 'E2E (Playwright)' }}
     runs-on: ubuntu-latest
     needs: [test, frontend]
+    if: >-
+      ${{ !cancelled() &&
+          ((github.event_name == 'workflow_dispatch' && inputs.order_draft_only &&
+            needs.test.result == 'skipped' && needs.frontend.result == 'skipped') ||
+           (needs.test.result == 'success' && needs.frontend.result == 'success')) }}
     timeout-minutes: 90
     env:
       WEB_PORT: 8001
@@ -200,6 +213,7 @@ jobs:
           docker pull "$PLAYWRIGHT_IMAGE"
 
       - name: Run E2E scenarios
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
         working-directory: tests/ui
         shell: bash
         run: |
@@ -214,14 +228,19 @@ jobs:
       - name: Run High UX edge cases
         working-directory: tests/ui
         shell: bash
+        env:
+          ORDER_DRAFT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.order_draft_only }}
         run: |
           set -o pipefail
+          args=()
+          if [[ "$ORDER_DRAFT_ONLY" == true ]]; then args=(--order-draft-only); fi
           docker run --rm --init --ipc=host --network host \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/work" \
             --workdir /work/tests/ui \
-            "$PLAYWRIGHT_IMAGE" node high-ux.mjs "http://localhost:${WEB_PORT}" high-ux-evidence 2>&1 | tee high-ux.log
+            "$PLAYWRIGHT_IMAGE" node high-ux.mjs "http://localhost:${WEB_PORT}" high-ux-evidence "${args[@]}" 2>&1 | tee high-ux.log
 
       - name: Build isolated analytics test documents
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
         env:
           VITE_GA_ENABLED: "true"
           VITE_GA_MEASUREMENT_ID: G-TEST123456
@@ -232,6 +251,7 @@ jobs:
             < frontend/dist/ga-test/index.html > frontend/dist/ga-test/documents.json
 
       - name: Run GA4 privacy and consent scenarios
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
         shell: bash
         run: |
           set -o pipefail
@@ -269,6 +289,7 @@ jobs:
   # ---------------------------------------------------------------------------
   security:
     name: Security scan
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -411,7 +432,7 @@ jobs:
     name: Report
     runs-on: ubuntu-latest
     needs: [lint, test, frontend, e2e, security, preflight, deploy]
-    if: always()
+    if: ${{ always() && !(github.event_name == 'workflow_dispatch' && inputs.order_draft_only) }}
     steps:
       - name: Summarize
         env:

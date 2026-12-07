@@ -10,6 +10,7 @@ import { waitForPageCondition } from "./wait-for-page-condition.mjs";
 const BASE = process.argv[2];
 assert(BASE && /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(BASE), "Use a local isolated test stack");
 const evidence = process.argv[3] || join(tmpdir(), "pasineh-high-ux");
+const orderDraftOnly = process.argv[4] === "--order-draft-only";
 mkdirSync(evidence, { recursive: true });
 const auth = await fetch(`${BASE}/auth/token`, { method: "POST", body: new URLSearchParams({ username: "qazvin_admin", password: "admin123" }) });
 assert.equal(auth.status, 200);
@@ -36,7 +37,41 @@ async function choose(page, selector, value) {
   await page.locator(`[role=option][data-value="${value}"]`).click();
 }
 
-try {
+async function verifyOrderDraftNavigation(page) {
+  const draft = "پیش‌نویس هنگام بازگشت";
+  await page.goto(`${BASE}/app`);
+  const home = page.getByTestId("business-home");
+  await home.waitFor();
+  const gs1Notice = page.getByTestId("gs1-sample-notice");
+  if (await gs1Notice.isVisible()) {
+    await gs1Notice.getByTestId("gs1-notice-confirm").click();
+    await page.waitForURL(url => url.pathname === "/app/labels");
+    await page.goto(`${BASE}/app`);
+    await home.waitFor();
+  }
+  await page.locator("main").getByRole("link", { name: "ثبت سفارش", exact: true }).click();
+  await page.waitForSelector("#order-form");
+  await page.fill("[data-testid=customer-name]", draft);
+  await page.goBack();
+  await page.waitForURL(/\/app$/);
+  await page.goForward();
+  await page.waitForURL(url => url.pathname === "/app/orders");
+  await waitForPageCondition(page, name => document.querySelector("[data-testid=customer-name]")?.value === name, draft);
+
+  // The recovery notice is expected once the first form has actually unmounted.
+  await page.goBack();
+  await home.waitFor();
+  await page.waitForSelector("#order-form", { state: "detached" });
+  await page.goForward();
+  await page.waitForSelector("[data-testid=order-draft-restored]");
+  assert.equal(await page.inputValue("[data-testid=customer-name]"), draft);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "دور انداختن تغییرات", exact: true }).click();
+  await page.waitForSelector("#order-form", { state: "detached" });
+  ok("SPA Back/Forward preserves the draft during rapid navigation and restores it after unmount");
+}
+
+async function verifyHighUx() {
   // کد lazy عمداً نگه داشته می‌شود: پوسته باید در DOM و روی صفحه بماند.
   const { ctx, page } = await context();
   let release;
@@ -131,16 +166,7 @@ try {
   ok("Server field errors stay inline and summarized; confirmed discard restores trigger focus");
   const ids = await page.locator("[id]").evaluateAll(nodes => nodes.map(node => node.id));
   assert.equal(new Set(ids).size, ids.length, "Duplicate DOM ids");
-  await page.goto(`${BASE}/app`);
-  await page.locator("main").getByRole("link", { name: "ثبت سفارش", exact: true }).click();
-  await page.waitForSelector("#order-form");
-  await page.fill("[data-testid=customer-name]", "پیش‌نویس هنگام بازگشت");
-  await page.goBack(); await page.waitForURL(/\/app$/);
-  await page.goForward(); await page.waitForSelector("[data-testid=order-draft-restored]");
-  assert.equal(await page.inputValue("[data-testid=customer-name]"), "پیش‌نویس هنگام بازگشت");
-  await page.keyboard.press("Escape"); await page.getByRole("button", { name: "دور انداختن تغییرات", exact: true }).click();
-  await page.waitForSelector("#order-form", { state: "detached" });
-  ok("SPA Back/Forward recovers unsaved form from memory without browser storage");
+  await verifyOrderDraftNavigation(page);
 
   // ۴۵۱ ردیف شبیه‌سازی می‌شوند تا مرزهای ۲۰۰ و ۳۰۰ واقعاً بررسی شوند.
   const sample = (await (await fetch(`${BASE}/orders/?limit=1`, { headers: { Authorization: `Bearer ${token}` } })).json())[0];
@@ -245,6 +271,16 @@ try {
   }
   ok("Quick-create link works; dashboard and form fit mobile in light and dark themes");
   ok("Semantic color tokens meet text/control contrast thresholds in both themes; shared touch targets reach 44px");
+}
+
+try {
+  if (orderDraftOnly) {
+    const { ctx, page } = await context();
+    await verifyOrderDraftNavigation(page);
+    await ctx.close();
+  } else {
+    await verifyHighUx();
+  }
   assert.deepEqual(errors, [], "Browser runtime errors");
   console.log(`PASS ${passed} High UX scenarios; evidence: ${evidence}`);
 } catch (error) {

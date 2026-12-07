@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock3, Plus, Sparkles, Trash2 } from "lucide-react";
 import { api, isServerError, newIdempotencyKey, unwrap, type Schemas } from "@/api/client";
@@ -99,27 +99,32 @@ export function OrderFormModal({ open, onClose, mobile }: { open: boolean; onClo
     validationTitle: mobile ? "موارد مشخص‌شده را بررسی کنید." : undefined,
   });
   const baseline = useRef("");
+  const initializedFor = useRef<number | null>(null);
   const confirming = useRef(false);
   const [recovered, setRecovered] = useState(false);
   const dirty = JSON.stringify({ form, items }) !== baseline.current;
   const set = <K extends keyof typeof EMPTY>(key: K, value: (typeof EMPTY)[K]) => setForm(f => ({ ...f, [key]: value }));
 
-  useEffect(() => {
-    if (open) {
+  // Commit the in-memory draft before a browser history navigation can unmount the form.
+  useLayoutEffect(() => {
+    if (!open || !tokenStore.active(sessionRevision)) {
+      initializedFor.current = null;
+      return;
+    }
+    if (initializedFor.current !== me.id) {
+      initializedFor.current = me.id;
       if (draft?.owner === me.id) {
         baseline.current = draft.baseline;
         setForm(draft.form); setItems(draft.items); setRequestKey(draft.requestKey); setStep(draft.step);
         setRecovered(true); formErrors.reset(); return;
       }
+      draft = null;
       const fresh = { ...EMPTY, date: tomorrowIsoDate() };
       const freshItems: Item[] = [{ product_id: "", quantity: 1 }];
       baseline.current = JSON.stringify({ form: fresh, items: freshItems });
       setForm(fresh); setItems(freshItems); setRequestKey(newIdempotencyKey()); setStep("items"); setRecovered(false); formErrors.reset();
+      return;
     }
-  }, [open, me.id]);
-  useEffect(() => { if (draft && draft.owner !== me.id) draft = null; }, [me.id]);
-  useEffect(() => {
-    if (!open || !tokenStore.active(sessionRevision)) return;
     if (dirty) draft = { owner: me.id, form, items, baseline: baseline.current, requestKey, step };
     else if (draft?.owner === me.id) draft = null;
   }, [open, dirty, form, items, me.id, requestKey, sessionRevision, step]);
