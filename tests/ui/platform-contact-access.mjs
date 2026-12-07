@@ -94,13 +94,23 @@ export async function verifyPlatformContactAccess(page, base, token, passed) {
     passed("focus loss and organization switching clear sensitive DOM state");
     await closeProfile();
 
-    await openProfile(first);
-    assert.equal((await requestContacts()).status(), 200);
-    await shown.waitFor();
-    await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "pasineh-logout-pending", newValue: "1" })));
-    await assertContactsCleared();
-    await page.waitForURL(url => url.pathname === "/app/login");
-    passed("a sign-out notification from another tab clears displayed contacts");
+    const signingOutTab = await page.context().newPage();
+    try {
+      await signingOutTab.goto(href("/health"));
+      await page.bringToFront();
+      await openProfile(first);
+      assert.equal((await requestContacts()).status(), 200);
+      await shown.waitFor();
+      // The app re-reads shared storage when the browser delivers this event.
+      // Keep the API session available for revoking the fixture's temporary grants.
+      await signingOutTab.evaluate(() => localStorage.setItem("pasineh-logout-pending", "1"));
+      await assertContactsCleared();
+      await page.waitForURL(url => url.pathname === "/app/login");
+      await signingOutTab.evaluate(() => localStorage.removeItem("pasineh-logout-pending"));
+      passed("a sign-out notification from another tab clears displayed contacts");
+    } finally {
+      await signingOutTab.close();
+    }
   } finally {
     for (const id of currentGrants) await revoke(id);
   }
