@@ -56,9 +56,15 @@ def test_security_doc_has_no_restore_on_the_live_service():
     assert "restore_check" not in doc and "createdb" not in doc and "dropdb" not in doc
 
 
-def test_deploy_passes_a_digest_to_the_restricted_release_command():
+def test_deploy_sends_a_digest_and_read_only_credentials_to_the_restricted_release_command():
     deploy = WORKFLOW.split("  deploy:\n", 1)[1].split("  report:\n", 1)[0]
-    assert ' "$RELEASE_DIGEST" | ssh -T' in deploy
+    assert re.search(
+        r'printf \'%s\\n\' "\$RELEASE_DIGEST" "\$GITHUB_ACTOR" "\$REGISTRY_TOKEN" \|\s+ssh -T',
+        deploy,
+    )
+    assert re.search(r"^    permissions:\n      packages: read\n    env:", deploy, re.MULTILINE)
+    assert '              -- "$DEPLOY_USER@$DEPLOY_HOST"\n' in deploy
+    assert "-o StrictHostKeyChecking=yes" in deploy
     assert all(command not in deploy for command in ("git pull", "pg_dump", "docker image prune", "bash -s"))
 
 
