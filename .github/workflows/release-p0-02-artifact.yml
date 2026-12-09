@@ -1,0 +1,47 @@
+name: Package Pasineh P0-02
+on:
+  push:
+    branches:
+      - release-artifact/p0-02-99bf743
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_SHA: 99bf743f254fd540aedb48e01162911e074778db
+      VITE_GA_ENABLED: "true"
+      VITE_GA_MEASUREMENT_ID: G-R8B7YR767C
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 99bf743f254fd540aedb48e01162911e074778db
+          persist-credentials: false
+      - name: Build the release image
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          docker build --platform linux/amd64 --provenance=false \
+            --build-arg VITE_GA_ENABLED --build-arg VITE_GA_MEASUREMENT_ID \
+            --label "org.opencontainers.image.revision=$RELEASE_SHA" \
+            --tag pasineh-app:99bf743 .
+      - name: Scan the release image
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7 \
+            image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 pasineh-app:99bf743
+      - name: Package the verified image
+        run: |
+          set -euo pipefail
+          docker image save pasineh-app:99bf743 | gzip -3 > "$RUNNER_TEMP/pasineh-image.tar.gz"
+          docker image inspect --format "{{.Id}}" pasineh-app:99bf743 > "$RUNNER_TEMP/image.id"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pasineh-99bf743-linux-amd64
+          path: |
+            ${{ runner.temp }}/pasineh-image.tar.gz
+            ${{ runner.temp }}/image.id
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
