@@ -178,7 +178,9 @@ bash scripts/verify-backup.sh /path/to/nightly-YYYYMMDD-HHMMSS
 
 ### کاربر استقرار و SSH (SEC-12)
 
-مسیر GitHub Actions با متغیر `PASINEH_DEPLOY_ENABLED=true` فعال می‌شود. کار انتشار، ایمیج همان نسخه را اسکن و منتشر می‌کند و فقط digest آن را به حساب `pasineh-deploy` می‌دهد. حساب انتشار باید از گروه `docker` و سایر گروه‌های مدیریتی جدا باشد. تنظیمات Compose، `.env`، کلید بکاپ، اسکریپت‌ها و پیکربندی خواندن GHCR را مالک سرور نگه می‌دارد. [سطح دسترسی گروه Docker](https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user)
+با متغیر `PASINEH_DEPLOY_ENABLED=true`، Push روی `main` پس از موفقیت lint، آزمون‌ها، بیلد فرانت‌اند، E2E و اسکن‌های امنیتی، ایمیج انتشار را می‌سازد و پس از اسکن Trivy در GHCR منتشر می‌کند. عبارت `[ci only]` انتشار را برای همان Push کنار می‌گذارد. محیط GitHub با نام `production` فقط شاخهٔ `main` را می‌پذیرد و Secrets اتصال در همین محیط نگه‌داری می‌شوند.
+
+کار انتشار digest ثابت ایمیج و اعتبار موقت فقط‌خواندنی GHCR را به فرمان محدود حساب `pasineh-deploy` می‌دهد. سرور ایمیج را مستقیم از GHCR می‌گیرد. اعتبار رجیستری در یک پوشهٔ موقت با دسترسی root قرار می‌گیرد و با پایان فرمان پاک می‌شود. حساب انتشار از گروه `docker` و گروه‌های مدیریتی جدا می‌ماند. مالک سرور تنظیمات Compose، `.env`، کلید بکاپ و اسکریپت‌ها را نگه می‌دارد. [سطح دسترسی گروه Docker](https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user)
 
 در آماده‌سازی سرور، `scripts/pasineh-release-command.sh` به‌عنوان فایل اجرایی متعلق به root در `/usr/local/sbin/pasineh-release` و `scripts/pasineh-release.sudoers` با حالت `0440` در `/etc/sudoers.d/pasineh-release` نصب می‌شوند. `visudo -cf /etc/sudoers.d/pasineh-release` باید موفق باشد. کلید ورود حساب انتشار باید این الگو را در فایل کلیدهای تحت مالکیت root داشته باشد. [محدودیت کلید OpenSSH](https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT)
 
