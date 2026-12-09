@@ -18,6 +18,17 @@ jobs:
         with:
           ref: 99bf743f254fd540aedb48e01162911e074778db
           persist-credentials: false
+      - name: Apply the Debian glibc security update
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          dockerfile = Path('Dockerfile')
+          source = dockerfile.read_text(encoding='utf-8')
+          packages = 'zlib1g apt libzstd1 libssl3t64 openssl openssl-provider-legacy'
+          if source.count(packages) != 1:
+              raise SystemExit('Unexpected Debian upgrade list')
+          dockerfile.write_text(source.replace(packages, packages + ' libc6 libc-bin'), encoding='utf-8')
+          PY
       - name: Build the release image
         run: |
           set -euo pipefail
