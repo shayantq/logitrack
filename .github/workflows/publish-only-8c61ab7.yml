@@ -1,0 +1,44 @@
+name: Pasineh Publish only
+on:
+  push:
+    branches: [release-artifact/publish-only-8c61ab7]
+permissions:
+  contents: read
+jobs:
+  publish:
+    name: Publish scanned release image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          ref: 8c61ab7522761d806924f2533a9d0b94fe5e3f67
+
+      - name: Build, scan and publish the release image
+        id: image
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VITE_GA_ENABLED: ${{ vars.VITE_GA_ENABLED || 'false' }}
+          VITE_GA_MEASUREMENT_ID: ${{ vars.VITE_GA_MEASUREMENT_ID }}
+        run: |
+          set -euo pipefail
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="$repository:8c61ab7522761d806924f2533a9d0b94fe5e3f67-publish-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --platform linux/amd64 --build-arg VITE_GA_ENABLED --build-arg VITE_GA_MEASUREMENT_ID \
+            --label "org.opencontainers.image.revision=8c61ab7522761d806924f2533a9d0b94fe5e3f67" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image" .
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7 image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$image"
+          printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push --platform linux/amd64 "$image"
+          published=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F "${repository}@")
+          digest=${published#*@}
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published image: $published" >> "$GITHUB_STEP_SUMMARY"
