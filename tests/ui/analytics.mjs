@@ -76,14 +76,16 @@ async function scenario(run, {
   const fixtureAccount = "PrivateOnlyTenant";
   const claims = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, sub: fixtureAccount })).toString("base64url");
   const accessToken = `fixture.${claims}.signature`;
-  await ctx.addInitScript(({ choice, preferenceKey, privacySignal }) => {
+  await ctx.addInitScript(({ choice, preferenceKey, privacySignal, authenticated }) => {
+    // The authenticated fixture serves a reachable API in the network-isolated browser.
+    if (authenticated) Object.defineProperty(navigator, "onLine", { value: true });
     window.__documentId = Math.random();
     window.__policyErrors = [];
     window.addEventListener("securitypolicyviolation", e => window.__policyErrors.push(e.blockedURI));
     if (choice && localStorage.getItem(preferenceKey) === null) localStorage.setItem(preferenceKey, choice);
     if (privacySignal === "gpc") Object.defineProperty(navigator, "globalPrivacyControl", { value: true });
     if (privacySignal === "dnt") Object.defineProperty(navigator, "doNotTrack", { value: "1" });
-  }, { choice, preferenceKey, privacySignal });
+  }, { choice, preferenceKey, privacySignal, authenticated });
   let submits = 0;
   await ctx.route("**/*", async route => {
     const request = route.request();
@@ -500,15 +502,21 @@ try {
     assert.equal(eventCount(stats, "engagement_milestone"), 1);
     await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: false });
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
     });
-    await page.clock.runFor(100);
+    const scroll = async edge => {
+      await page.evaluate(async edge => {
+        const top = edge === "top" ? 0 : document.documentElement.scrollHeight - window.innerHeight;
+        if (window.scrollY === top) return;
+        const scrolled = new Promise(resolve => window.addEventListener("scroll", resolve, { once: true }));
+        window.scrollTo({ top, behavior: "instant" });
+        await scrolled;
+      }, edge);
+      await page.clock.runFor(100);
+    };
+    await scroll("bottom");
     await until(() => eventCount(stats, "scroll_depth") === 4, "Four scroll thresholds");
-    await page.evaluate(() => {
-      window.scrollTo({ top: 0, behavior: "instant" });
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
-    });
-    await page.clock.runFor(100);
+    await scroll("top");
+    await scroll("bottom");
     assert.equal(eventCount(stats, "scroll_depth"), 4);
     assert.deepEqual(stats.events.filter(event => event.event === "scroll_depth").map(e => Number(e.scroll_percent)), [25, 50, 75, 90]);
     ok("FAQ expansion, active engagement, hidden-tab exclusion, and scroll deduplication");
