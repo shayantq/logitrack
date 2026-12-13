@@ -367,10 +367,11 @@ jobs:
             --tag "$image" .
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7 image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$image"
           printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push --platform linux/amd64 "$image"
-          published=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F "${repository}@")
-          digest=${published#*@}
+          push_result=$(docker push --platform linux/amd64 "$image" | tee /dev/stderr)
+          digest=$(awk '$2 == "digest:" && $4 == "size:" { print $3 }' <<< "$push_result")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          published="$repository@$digest"
+          docker manifest inspect "$published" > /dev/null
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Published image: $published" >> "$GITHUB_STEP_SUMMARY"
 
@@ -385,8 +386,7 @@ jobs:
     concurrency:
       group: deploy-production
       cancel-in-progress: false
-    permissions:
-      packages: read
+    permissions: {}
     env:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -410,16 +410,15 @@ jobs:
       - name: Deploy the pinned image through the restricted key
         env:
           RELEASE_DIGEST: ${{ needs.publish.outputs.digest }}
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ && -n "$REGISTRY_TOKEN" ]]
+          [[ "$RELEASE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
           current_main=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f 1)
           if [[ "$current_main" != "$GITHUB_SHA" ]]; then
             echo "::error::This release is no longer the current main commit."
             exit 1
           fi
-          printf '%s\n' "$RELEASE_DIGEST" "$GITHUB_ACTOR" "$REGISTRY_TOKEN" |
+          printf '%s\n' "$RELEASE_DIGEST" |
             ssh -T -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" \
               -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               -o ConnectTimeout=20 -o ServerAliveInterval=20 -o ServerAliveCountMax=6 \
